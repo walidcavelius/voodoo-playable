@@ -1,11 +1,15 @@
 """Video → playable HTML ad pipeline (Voodoo hackathon, Track 2)."""
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
+from typing import Optional
 
+import anthropic
 import click
 from dotenv import load_dotenv
 
@@ -118,16 +122,155 @@ def run(video: Path, out_path: Path | None, no_cache: bool, skip_verify: bool) -
         click.echo(f"verify: {verdict.get('status')}")
 
 
+def _apply_role_multipliers(technical_spec: dict, role_multipliers: dict) -> dict:
+    """Return a deep-copied TechnicalSpec with tunable defaults scaled by role.
+
+    Each tunable's `default` is multiplied by the role's multiplier then clamped to [min, max].
+    Tunables whose role has no entry in role_multipliers are left unchanged.
+    """
+    spec = copy.deepcopy(technical_spec)
+    for key, tunable in spec.get("tunables", {}).items():
+        role = tunable.get("role")
+        if role not in role_multipliers:
+            continue
+        mult = role_multipliers[role]
+        new_val = tunable["default"] * mult
+        new_val = max(tunable["min"], min(tunable["max"], new_val))
+        # Preserve integer-ness when step is 1 or default is a whole number
+        if tunable.get("step") == 1 or float(tunable["default"]).is_integer():
+            new_val = round(new_val)
+        else:
+            new_val = round(new_val, 2)
+        tunable["default"] = new_val
+    return spec
+
+
+def _ai_variant(technical_spec: dict, brief: str) -> dict:
+    """Call Claude with variant.md to generate game-specific overrides from the brief.
+
+    Returns overrides dict: {tunable_key: value}.
+    """
+    prompt_path = Path("prompts/v1/variant.md")
+    if not prompt_path.exists():
+        raise FileNotFoundError(f"variant prompt missing: {prompt_path}")
+    prompt = prompt_path.read_text()
+
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        raise RuntimeError("ANTHROPIC_API_KEY is not set")
+    client = anthropic.Anthropic()
+
+    tunables = technical_spec.get("tunables", {})
+    user_content = (
+        "## tunables\n```json\n"
+        + json.dumps(tunables, indent=2)
+        + "\n```\n\n"
+        "## brief\n" + brief
+    )
+
+    response = client.messages.create(
+        model="claude-sonnet-4-6",
+        max_tokens=1024,
+        system=prompt,
+        tools=[
+            {
+                "name": "emit_variant",
+                "description": "Emit the variant overrides for this game.",
+                "input_schema": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string"},
+                        "summary": {"type": "string"},
+                        "overrides": {
+                            "type": "object",
+                            "additionalProperties": {"type": "number"},
+                        },
+                    },
+                    "required": ["name", "summary", "overrides"],
+                },
+            }
+        ],
+        tool_choice={"type": "tool", "name": "emit_variant"},
+        messages=[{"role": "user", "content": user_content}],
+    )
+    tool_uses = [b for b in response.content if b.type == "tool_use"]
+    if not tool_uses:
+        raise RuntimeError("no tool_use in variant response")
+    return tool_uses[0].input  # {name, summary, overrides}
+
+
+def _apply_overrides(technical_spec: dict, overrides: dict) -> dict:
+    """Return a deep-copied TechnicalSpec with specific tunable defaults replaced and clamped."""
+    spec = copy.deepcopy(technical_spec)
+    for key, value in overrides.items():
+        if key not in spec.get("tunables", {}):
+            continue
+        t = spec["tunables"][key]
+        value = max(t["min"], min(t["max"], value))
+        if t.get("step") == 1 or float(t["default"]).is_integer():
+            value = round(value)
+        else:
+            value = round(value, 2)
+        t["default"] = value
+    return spec
+
+
 @cli.command()
 @click.argument("variant_name")
 @click.option("--video", type=click.Path(exists=True, dir_okay=False, path_type=Path), required=True)
-def variant(variant_name: str, video: Path) -> None:
+@click.option("--ai", "use_ai", is_flag=True, help="Call Claude to generate game-specific overrides (ignores role_multipliers).")
+@click.option("--out", "out_path", type=click.Path(path_type=Path), default=None,
+              help="Output HTML path (default: out/playable-{name}.html)")
+def variant(variant_name: str, video: Path, use_ai: bool, out_path: Optional[Path]) -> None:
     """Apply a named variant override (variants/{name}.json) and emit playable-{name}.html."""
     variant_path = Path("variants") / f"{variant_name}.json"
     if not variant_path.exists():
         click.echo(f"variant not found: {variant_path}", err=True)
         sys.exit(1)
-    raise NotImplementedError("variant codegen not wired yet")
+
+    vdef = json.loads(variant_path.read_text())
+    brief = vdef.get("brief", variant_name)
+    role_multipliers = vdef.get("role_multipliers", {})
+
+    vhash = video_hash(video)
+    click.echo(f"video hash: {vhash}")
+
+    # Load cached specs (require prior `run` to have been called)
+    for stage in ("ingest", "semantic", "technical", "assets", "audio"):
+        p = stage_cache(vhash, stage)
+        if not p.exists():
+            click.echo(
+                f"stage '{stage}' cache missing — run `pipeline run {video}` first.", err=True
+            )
+            sys.exit(1)
+
+    semantic_spec = cached(stage_cache(vhash, "semantic"))
+    technical_spec = cached(stage_cache(vhash, "technical"))
+    asset_manifest = cached(stage_cache(vhash, "assets"))
+    audio_manifest = cached(stage_cache(vhash, "audio"))
+
+    # Derive modified technical_spec
+    if use_ai:
+        click.echo(f"calling Claude to generate '{variant_name}' overrides for this game…")
+        result = _ai_variant(technical_spec, brief)
+        click.echo(f"  → {result['name']}: {result['summary']}")
+        modified_spec = _apply_overrides(technical_spec, result["overrides"])
+    else:
+        click.echo(f"applying role multipliers: {role_multipliers}")
+        modified_spec = _apply_role_multipliers(technical_spec, role_multipliers)
+
+    # Codegen with the modified spec
+    html = codegen.generate(
+        semantic_spec=semantic_spec,
+        technical_spec=modified_spec,
+        asset_manifest=asset_manifest,
+        audio_manifest=audio_manifest,
+    )
+
+    out_path = out_path or Path("out") / f"playable-{variant_name}.html"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(html)
+    size_mb = out_path.stat().st_size / (1024 * 1024)
+    click.echo(f"variant '{variant_name}' → {out_path} ({size_mb:.2f} MB)")
 
 
 @cli.command()

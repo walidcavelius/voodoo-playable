@@ -1,0 +1,9 @@
+{
+  "name": "chaos",
+  "brief": "rage mode — pacing at near-maximum, everything cranked, barely survivable",
+  "role_multipliers": {
+    "pacing": 2.2,
+    "difficulty": 1.2,
+    "feel": 1.4
+  }
+}
