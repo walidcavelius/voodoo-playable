@@ -25,10 +25,14 @@ def video_hash(path: Path) -> str:
     return h.hexdigest()[:16]
 
 
-def stage_cache(vhash: str, stage: str) -> Path:
+def cache_dir(vhash: str) -> Path:
     d = CACHE_ROOT / vhash
     d.mkdir(parents=True, exist_ok=True)
-    return d / f"{stage}.json"
+    return d
+
+
+def stage_cache(vhash: str, stage: str) -> Path:
+    return cache_dir(vhash) / f"{stage}.json"
 
 
 def cached(path: Path):
@@ -58,12 +62,13 @@ def run(video: Path, out_path: Path | None, no_cache: bool, skip_verify: bool) -
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     vhash = video_hash(video)
+    cdir = cache_dir(vhash)
     click.echo(f"video hash: {vhash}")
 
     # Stage 1: ingest
     p = stage_cache(vhash, "ingest")
     if no_cache or not (data := cached(p)):
-        data = ingest.normalize(video)
+        data = ingest.normalize(video, cdir)
         write_cache(p, data)
     norm_video = Path(data["normalized_path"])
     click.echo(f"ingest done: {norm_video} ({data['orientation']})")

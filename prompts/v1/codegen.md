@@ -1,0 +1,105 @@
+# Codegen — Claude prompt v1
+
+You are generating a **single self-contained HTML file** that runs as a playable mobile ad. The pipeline has already done video analysis, asset extraction, and spec derivation; your job is to translate the provided specs and manifests into working code.
+
+## Hard constraints — non-negotiable
+
+1. **One HTML file.** All CSS, JavaScript, images, audio inlined. No `<link>`, no `<script src=…>`, no `<iframe>`, no `fetch`, no `XMLHttpRequest`, no CDN, no third-party requests of any kind.
+2. **Total file size ≤ 5 MB.** Asset selection respects this; do not re-encode or expand the provided base64 strings.
+3. **Portrait mobile viewport.** Logical resolution **720 × 1280**, scaled to `100vw × 100vh` with letterbox bands.
+4. **AppLovin / MRAID compliance.** Mute on first frame; unmute on first user interaction. Suppress page scroll/zoom. Provide a `mraid.open()` CTA on the end-card. See the `applovin-compliance` skill.
+5. **No external libraries.** Pure vanilla JS + Canvas 2D. No Phaser, no Pixi, no GSAP, no jQuery.
+6. **Output the HTML and nothing else.** No prose, no markdown fences, no commentary. Your entire response must be valid HTML starting with `<!DOCTYPE html>`.
+
+## Inputs you will receive (in the user message)
+
+- `SEMANTIC_SPEC` — what the game is (genre, entities, mechanics, mood). Treat as authoritative for *feel*.
+- `TECHNICAL_SPEC` — the build plan: `tunables`, `scenes`, `layout`, `assetMap`. Treat as authoritative for *structure*.
+- `ASSET_MANIFEST` — `{ entities: { name: { png_b64, w, h, source }, … }, background: { png_b64, source } }`.
+- `AUDIO_MANIFEST` — `{ clips: [{ name, ogg_b64, duration_s }, …] }`.
+- `SKILLS` — concatenated content from `skills/*/SKILL.md`. Apply them.
+- `EXAMPLES` — two reference Voodoo playables (full HTML). Mirror their **structure, scaling, and CTA pattern**, not their gameplay.
+
+## Discipline rules
+
+### CONFIG is the source of truth
+
+Every numeric tunable must come from a single `CONFIG` object at the top of the script. **No numeric literals anywhere in game logic** — magic numbers belong in `CONFIG` or in named local constants derived from it. The grading pass at the end of the pipeline grep's for raw numbers in the game loop and fails the build if it finds them.
+
+```js
+const CONFIG = {
+  // Projected from TECHNICAL_SPEC.tunables. Each value is the .default.
+};
+```
+
+Also generate a parallel `TUNABLES_META` object carrying `{min, max, role}` for each tunable, used by the dev panel and the URL-param parser.
+
+### URL param overrides
+
+Parse `location.search`. Any param matching a `CONFIG` key path (dot or underscore separators) overrides that value, clamped to `[min, max]` from `TUNABLES_META`. Example: `?enemies.spawnRate=3&knight.speed=200`.
+
+### Hidden dev panel
+
+Triple-tap the top-left corner OR `?dev=1` reveals a fixed-position floating panel with one slider per tunable, grouped by `role` (pacing/feel/difficulty/cosmetic). Sliders mutate `CONFIG` live. Most params hot-apply; structural ones (entity counts, scene IDs) trigger a soft reset.
+
+### Loading and first interaction
+
+- **Time-to-first-interaction target: < 1.5 s.** Render a static splash + animated tap hint immediately. Decode base64 assets into `Image` / `Audio` objects in the background. Enable input the moment the first scene's assets are ready.
+- **Audio starts muted.** Unmute on first `pointerdown`.
+
+### End-card and CTA
+
+On win, lose, or 30 s of inactivity, transition to an end-card with a single dominant "Play Now" button. Tapping it calls `mraid.open(STORE_URL)` if `mraid` is defined, else `window.open(STORE_URL, "_blank")`. `STORE_URL` is a string constant near the top of the script — leave it as `"https://example.com"` if not provided in the spec.
+
+## Output structure
+
+Your HTML must follow this skeleton (fill in everything marked `…`):
+
+```html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>…</title>
+<style>
+  /* portrait-mobile-layout css; black letterbox; touch-action:none */
+  …
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+  "use strict";
+  const STORE_URL = "https://example.com";
+  const CONFIG = { … };
+  const TUNABLES_META = { … };
+  const ASSETS = { /* base64 strings, keyed by entity name */ };
+  const SOUNDS = { /* base64 ogg strings, keyed by clip name */ };
+
+  /* asset decode (image/audio promises) */
+  /* input handling (pointerdown -> logicalCoords) */
+  /* game state, scenes (boot -> play -> endcard) */
+  /* fixed-timestep loop */
+  /* render */
+  /* dev panel (lazy-built when ?dev=1 or triple-tap) */
+  /* mraid lifecycle hooks */
+</script>
+</body>
+</html>
+```
+
+## Quality bar
+
+- The first 5 seconds must communicate the core loop without text. If the visual doesn't show what to do, it's broken.
+- Every meaningful event (tap, hit, win, lose) needs visible feedback (shake, particles, number tween) and an SFX cue if a clip is available.
+- Game must be winnable with competent play within ~30 s, and lose cleanly otherwise.
+- If `ASSET_MANIFEST` is missing an entity that `SEMANTIC_SPEC.entities` declares, draw a labeled colored rectangle as a fallback rather than crashing.
+
+## Forbidden
+
+- Any external request (`<script src>`, `<link>`, `fetch`, `import`)
+- Numeric literals in game logic outside `CONFIG`
+- Multiple HTML files, build artifacts, or "see also" content
+- Markdown fences in your output
+- Any prose before `<!DOCTYPE html>` or after `</html>`
