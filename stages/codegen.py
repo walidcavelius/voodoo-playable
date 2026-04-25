@@ -1,16 +1,93 @@
-"""Stage 5 — Codegen: Claude Code emits the single self-contained HTML file.
+"""Stage 5 — Codegen: Claude Opus emits the single self-contained HTML file.
 
-One Opus session. Few-shot context: Voodoo example playables verbatim, TechnicalSpec,
-asset+audio manifests, plus the SKILL.md library (physics, juice, applovin, portrait,
-narrative). Discipline rule baked into the prompt: all tunables come from CONFIG.
+One Opus session. System: the codegen prompt (cached). User content: skills + examples
+(cached as one block) + the dynamic specs/manifests (uncached). Output is the HTML
+with a `/*ASSETS_INJECTION*/` sentinel that we substitute with the real base64 maps —
+this keeps Claude's output cost focused on game logic, not on emitting megabytes of base64.
 """
 from __future__ import annotations
 
+import json
+import os
+import re
 from pathlib import Path
+
+import anthropic
 
 PROMPT_PATH = Path("prompts/v1/codegen.md")
 SKILLS_DIR = Path("skills")
 EXAMPLES_DIR = Path("examples")
+
+MODEL = "claude-opus-4-7"
+MAX_TOKENS = 16000
+
+# Skills loaded into the codegen session (sprite-extraction is for stage 4 only;
+# variant-tuning is for the variant generator, not codegen).
+CODEGEN_SKILLS = [
+    "physics-canvas-2d",
+    "juice-and-feel",
+    "applovin-compliance",
+    "portrait-mobile-layout",
+    "playable-ad-narrative",
+]
+
+INJECTION_SENTINEL = "/*ASSETS_INJECTION*/"
+
+
+def _client() -> anthropic.Anthropic:
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        raise RuntimeError("ANTHROPIC_API_KEY is not set")
+    return anthropic.Anthropic()
+
+
+def _read_skills() -> str:
+    chunks = []
+    for name in CODEGEN_SKILLS:
+        path = SKILLS_DIR / name / "SKILL.md"
+        if path.exists():
+            chunks.append(f"### Skill: {name}\n\n{path.read_text()}")
+    return "\n\n---\n\n".join(chunks)
+
+
+def _read_examples() -> str:
+    htmls = sorted(EXAMPLES_DIR.glob("*.html"))[:2]
+    if not htmls:
+        return "(no example playables provided yet — fall back on the structure described in the prompt)"
+    chunks = []
+    for p in htmls:
+        chunks.append(f"### Example: {p.name}\n\n```html\n{p.read_text()}\n```")
+    return "\n\n---\n\n".join(chunks)
+
+
+def _build_assets_injection(asset_manifest: dict, audio_manifest: dict) -> str:
+    """Build the JS snippet that becomes ASSETS and SOUNDS at runtime."""
+    assets: dict[str, str] = {}
+    for name, e in asset_manifest.get("entities", {}).items():
+        assets[name] = f"data:image/png;base64,{e['png_b64']}"
+    if "background" in asset_manifest:
+        assets["background"] = f"data:image/png;base64,{asset_manifest['background']['png_b64']}"
+
+    sounds: dict[str, str] = {}
+    for clip in audio_manifest.get("clips", []):
+        sounds[clip["name"]] = f"data:audio/ogg;base64,{clip['ogg_b64']}"
+
+    return (
+        "const ASSETS = Object.fromEntries(Object.entries("
+        + json.dumps(assets)
+        + ").map(([k,v])=>{const i=new Image();i.src=v;return [k,i];}));\n"
+        "const SOUNDS = Object.fromEntries(Object.entries("
+        + json.dumps(sounds)
+        + ").map(([k,v])=>[k,new Audio(v)]));"
+    )
+
+
+def _strip_fences(html: str) -> str:
+    """Defensively strip ```html ... ``` fences if Claude emits them despite the prompt."""
+    s = html.strip()
+    if s.startswith("```"):
+        s = re.sub(r"^```[a-zA-Z]*\n", "", s)
+        s = re.sub(r"\n```\s*$", "", s)
+    return s
 
 
 def generate(
@@ -20,8 +97,72 @@ def generate(
     asset_manifest: dict,
     audio_manifest: dict,
 ) -> str:
-    """Generate the complete HTML string for the playable.
+    """Generate the complete HTML for the playable.
 
-    All assets/audio inlined as base64. Returns the HTML source.
+    All assets/audio are inlined via the post-call injection, so Claude's output stays small.
+    Returns the HTML source as a string.
     """
-    raise NotImplementedError("stages.codegen.generate")
+    if not PROMPT_PATH.exists():
+        raise FileNotFoundError(f"prompt missing: {PROMPT_PATH}")
+
+    system = PROMPT_PATH.read_text()
+    skills = _read_skills()
+    examples = _read_examples()
+
+    asset_keys = list(asset_manifest.get("entities", {}).keys())
+    if "background" in asset_manifest:
+        asset_keys.append("background")
+    sound_keys = [c["name"] for c in audio_manifest.get("clips", [])]
+
+    static_block = "## SKILLS\n\n" + skills + "\n\n## EXAMPLES\n\n" + examples
+
+    dynamic_block = (
+        "## SEMANTIC_SPEC\n```json\n"
+        + json.dumps(semantic_spec, indent=2)
+        + "\n```\n\n"
+        "## TECHNICAL_SPEC\n```json\n"
+        + json.dumps(technical_spec, indent=2)
+        + "\n```\n\n"
+        "## ASSET_KEYS\n"
+        + json.dumps(asset_keys)
+        + "\n\n## SOUND_KEYS\n"
+        + json.dumps(sound_keys)
+        + "\n\nNow emit the playable HTML. Begin with `<!DOCTYPE html>`. "
+        "Remember: include the literal `/*ASSETS_INJECTION*/` sentinel as the first line "
+        "inside `<script>`."
+    )
+
+    client = _client()
+    response = client.messages.create(
+        model=MODEL,
+        max_tokens=MAX_TOKENS,
+        system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+        messages=[
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": static_block,
+                        "cache_control": {"type": "ephemeral"},
+                    },
+                    {"type": "text", "text": dynamic_block},
+                ],
+            }
+        ],
+    )
+
+    text_blocks = [b.text for b in response.content if b.type == "text"]
+    if not text_blocks:
+        raise RuntimeError("codegen response had no text content")
+    html = _strip_fences(text_blocks[0])
+
+    if INJECTION_SENTINEL not in html:
+        raise RuntimeError(
+            f"codegen output missing required sentinel {INJECTION_SENTINEL!r}; "
+            "Claude did not follow the asset injection convention"
+        )
+
+    injection = _build_assets_injection(asset_manifest, audio_manifest)
+    html = html.replace(INJECTION_SENTINEL, injection, 1)
+    return html

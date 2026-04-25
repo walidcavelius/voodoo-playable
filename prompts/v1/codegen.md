@@ -15,10 +15,22 @@ You are generating a **single self-contained HTML file** that runs as a playable
 
 - `SEMANTIC_SPEC` — what the game is (genre, entities, mechanics, mood). Treat as authoritative for *feel*.
 - `TECHNICAL_SPEC` — the build plan: `tunables`, `scenes`, `layout`, `assetMap`. Treat as authoritative for *structure*.
-- `ASSET_MANIFEST` — `{ entities: { name: { png_b64, w, h, source }, … }, background: { png_b64, source } }`.
-- `AUDIO_MANIFEST` — `{ clips: [{ name, ogg_b64, duration_s }, …] }`.
+- `ASSET_KEYS` — list of entity names available as sprites (you reference them as `ASSETS["name"]`).
+- `SOUND_KEYS` — list of sound clip names available (you reference them as `SOUNDS["name"]`).
 - `SKILLS` — concatenated content from `skills/*/SKILL.md`. Apply them.
 - `EXAMPLES` — two reference Voodoo playables (full HTML). Mirror their **structure, scaling, and CTA pattern**, not their gameplay.
+
+## Critical: do NOT emit base64 strings
+
+The actual base64 strings for sprites and audio are **injected by the build script**, not by you. You **must** emit a literal `/*ASSETS_INJECTION*/` sentinel as the first line inside your `<script>` tag — the build script replaces it with the real `ASSETS` and `SOUNDS` constants. Reference assets and sounds as `ASSETS["entity_name"]` (an `Image` element) and `SOUNDS["clip_name"]` (an `HTMLAudioElement`) — both pre-loaded.
+
+```js
+<script>
+  /*ASSETS_INJECTION*/
+  // your code here uses ASSETS["knight"], SOUNDS["tap"], etc.
+```
+
+Never paste a `data:image/...` or `data:audio/...` URI yourself. Doing so wastes tokens and breaks the build.
 
 ## Discipline rules
 
@@ -70,14 +82,13 @@ Your HTML must follow this skeleton (fill in everything marked `…`):
 <body>
 <canvas id="game"></canvas>
 <script>
+  /*ASSETS_INJECTION*/
   "use strict";
   const STORE_URL = "https://example.com";
   const CONFIG = { … };
   const TUNABLES_META = { … };
-  const ASSETS = { /* base64 strings, keyed by entity name */ };
-  const SOUNDS = { /* base64 ogg strings, keyed by clip name */ };
+  // ASSETS and SOUNDS are provided by the injection above; do not redeclare.
 
-  /* asset decode (image/audio promises) */
   /* input handling (pointerdown -> logicalCoords) */
   /* game state, scenes (boot -> play -> endcard) */
   /* fixed-timestep loop */
