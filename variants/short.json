@@ -1,0 +1,7 @@
+{
+  "name": "short",
+  "brief": "speed-run — win condition reachable in ~8 seconds of competent play",
+  "role_multipliers": {
+    "pacing": 2.5
+  }
+}

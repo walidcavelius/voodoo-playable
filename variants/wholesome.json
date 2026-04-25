@@ -1,0 +1,10 @@
+{
+  "name": "wholesome",
+  "brief": "cozy and calm — cosmetic and feel shifts only, gameplay at gentle defaults",
+  "role_multipliers": {
+    "cosmetic": 0.7,
+    "feel": 0.75,
+    "difficulty": 0.8,
+    "pacing": 0.85
+  }
+}

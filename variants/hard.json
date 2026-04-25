@@ -1,0 +1,8 @@
+{
+  "name": "hard",
+  "brief": "brutal — fast enemies, increased damage, relentless spawns",
+  "role_multipliers": {
+    "difficulty": 1.5,
+    "pacing": 1.3
+  }
+}

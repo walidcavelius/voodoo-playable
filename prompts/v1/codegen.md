@@ -54,6 +54,19 @@ Parse `location.search`. Any param matching a `CONFIG` key path (dot or undersco
 
 Triple-tap the top-left corner OR `?dev=1` reveals a fixed-position floating panel with one slider per tunable, grouped by `role` (pacing/feel/difficulty/cosmetic). Sliders mutate `CONFIG` live. Most params hot-apply; structural ones (entity counts, scene IDs) trigger a soft reset.
 
+**AI Variant button (dev panel only).** After the sliders, render a section labelled "⚡ AI Variant". It contains:
+- A single-line text input with placeholder `"e.g. rage mode, cozy, 8-second dash"`
+- A "Generate" button
+
+When the user clicks "Generate":
+1. Disable the button and set its text to "Generating…".
+2. `fetch('http://127.0.0.1:7744/variant', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ tunables: TUNABLES_META, brief: input.value }) })` — this calls the local variant server started by `python scripts/variant_server.py`.
+3. On success, parse the JSON `{ name, summary, overrides }`. Apply each `overrides[key]` to `CONFIG[key]` (clamped to `TUNABLES_META[key].min/max`). Show a toast: "✓ {name} — {summary}". Trigger a soft game reset.
+4. On network error (server not running), show a toast: "Start variant server: python scripts/variant_server.py".
+5. Re-enable the button.
+
+Note: `fetch` is permitted inside the dev panel because the dev panel is never shown in production (it requires `?dev=1` or triple-tap). The production ad code path has no `fetch` calls.
+
 ### Loading and first interaction
 
 - **Time-to-first-interaction target: < 1.5 s.** Render a static splash + animated tap hint immediately. Decode base64 assets into `Image` / `Audio` objects in the background. Enable input the moment the first scene's assets are ready.
@@ -93,7 +106,7 @@ Your HTML must follow this skeleton (fill in everything marked `…`):
   /* game state, scenes (boot -> play -> endcard) */
   /* fixed-timestep loop */
   /* render */
-  /* dev panel (lazy-built when ?dev=1 or triple-tap) */
+  /* dev panel (lazy-built when ?dev=1 or triple-tap); includes AI Variant section */
   /* mraid lifecycle hooks */
 </script>
 </body>
@@ -109,7 +122,7 @@ Your HTML must follow this skeleton (fill in everything marked `…`):
 
 ## Forbidden
 
-- Any external request (`<script src>`, `<link>`, `fetch`, `import`)
+- Any external request (`<script src>`, `<link>`, `fetch`, `import`) **in production code paths** — the sole exception is the `fetch` inside the dev panel's "AI Variant" handler (dev-only, never reachable without `?dev=1` or triple-tap)
 - Numeric literals in game logic outside `CONFIG`
 - Multiple HTML files, build artifacts, or "see also" content
 - Markdown fences in your output

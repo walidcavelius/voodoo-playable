@@ -1,0 +1,8 @@
+{
+  "name": "easy",
+  "brief": "beginner-friendly — slower enemies, halved difficulty, more forgiving pacing",
+  "role_multipliers": {
+    "difficulty": 0.65,
+    "pacing": 0.8
+  }
+}
