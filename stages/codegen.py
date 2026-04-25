@@ -29,6 +29,7 @@ CODEGEN_SKILLS = [
     "applovin-compliance",
     "portrait-mobile-layout",
     "playable-ad-narrative",
+    "dynamic-camera",
     "tutorial",
 ]
 
@@ -149,10 +150,12 @@ def generate(
     technical_spec: dict,
     asset_manifest: dict,
     audio_manifest: dict,
+    fix_issues: list[str] | None = None,
 ) -> str:
     """Generate the complete HTML for the playable.
 
     All assets/audio are inlined via the post-call injection, so Claude's output stays small.
+    fix_issues: QA issues from a previous verify pass; Claude will address them.
     Returns the HTML source as a string.
     """
     if not PROMPT_PATH.exists():
@@ -169,6 +172,15 @@ def generate(
 
     static_block = "## SKILLS\n\n" + skills + "\n\n## EXAMPLES\n\n" + examples
 
+    fix_block = ""
+    if fix_issues:
+        fix_block = (
+            "\n\n## QA_FIX_REQUIRED\n"
+            "The previous generation had these verified issues. "
+            "You MUST address every one of them in this new output:\n"
+            + "\n".join(f"- {issue}" for issue in fix_issues)
+        )
+
     dynamic_block = (
         "## SEMANTIC_SPEC\n```json\n"
         + json.dumps(semantic_spec, indent=2)
@@ -180,6 +192,7 @@ def generate(
         + json.dumps(asset_keys)
         + "\n\n## SOUND_KEYS\n"
         + json.dumps(sound_keys)
+        + fix_block
         + "\n\nNow emit the playable HTML. Begin with `<!DOCTYPE html>`. "
         "Remember: include the literal `/*ASSETS_INJECTION*/` sentinel as the first line "
         "inside `<script>`."
