@@ -22,7 +22,9 @@ These tunables drive three things downstream: the in-code `CONFIG`, the auto-gen
 | Intervals (s, ms)             | derived        | default × 0.3  | default × 3    |
 | Cosmetic flags / palettes     | as observed    | enum domain    | enum domain    |
 
-Pick *plausible* defaults from the SemanticSpec's pacing and difficulty hints — you don't need exact numbers, you need ones that produce a *playable* result.
+Pick *plausible* defaults from the SemanticSpec's `progression`, `expected_win_time_s`, and `difficulty` hints — you don't need exact numbers, you need ones that produce a *playable* result.
+
+**Tunables must reflect `signature_details`.** If a signature detail says "castles roll toward each other on tank treads", you need a `castle.speedPxPerS` tunable. If it says "projectiles arc rather than fly straight", you need `projectile.arcHeight`. Don't invent generic-genre tunables if the SemanticSpec calls for specific mechanics.
 
 ### `layout`
 

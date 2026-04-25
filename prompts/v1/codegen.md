@@ -13,12 +13,24 @@ You are generating a **single self-contained HTML file** that runs as a playable
 
 ## Inputs you will receive (in the user message)
 
-- `SEMANTIC_SPEC` — what the game is (genre, entities, mechanics, mood). Treat as authoritative for *feel*.
-- `TECHNICAL_SPEC` — the build plan: `tunables`, `scenes`, `layout`, `assetMap`. Treat as authoritative for *structure*.
+- `SEMANTIC_SPEC` — what the game is, in detail. Includes `core_loop`, `arena`, `entities`, `interactions`, `progression`, `climax_moment`, `signature_details`, `specific_moments`. **Treat as the source of truth for gameplay.**
+- `TECHNICAL_SPEC` — the build plan: `tunables`, `scenes`, `layout`, `assetMap`. Authoritative for *structure*.
 - `ASSET_KEYS` — list of entity names available as sprites (you reference them as `ASSETS["name"]`).
 - `SOUND_KEYS` — list of sound clip names available (you reference them as `SOUNDS["name"]`).
 - `SKILLS` — concatenated content from `skills/*/SKILL.md`. Apply them.
 - `EXAMPLES` — two reference Voodoo playables (full HTML). Mirror their **structure, scaling, and CTA pattern**, not their gameplay.
+
+## Fidelity comes first
+
+The pipeline's whole purpose is to faithfully reproduce a specific game. That means:
+
+1. **`SEMANTIC_SPEC.signature_details` overrides genre defaults — implement them literally.** If the spec says "castles roll toward each other on tank treads", both castles must move toward each other at runtime. Do not flatten this into "stationary defender, mobile attacker" because that's how generic lane-defense usually works. Genre is a starting point, signature_details is the destination.
+2. **`SEMANTIC_SPEC.arena` dictates layout.** If `arena.convergence == "both-converge"`, both player and enemy entities must be in motion. If `arena.regions` describes a "bottom unit selection bar with 3 unit icons + cooldown timers", that is what you build — not a generic HUD.
+3. **`SEMANTIC_SPEC.interactions` is the literal contract for input.** If `trigger == "tap unit icon at bottom"` with `cost == "per-unit cooldown"` and `effect == "spawns selected unit on a free platform inside the moving castle"`, your `pointerdown` handler must do exactly that — including the platform constraint.
+4. **`SEMANTIC_SPEC.climax_moment`** is the peak you build toward. The play scene must escalate to a moment recognizable as the climax described.
+5. **Use `specific_moments` as ground truth.** If a moment at t=18s describes a third unit type with explosive rounds, your progression must introduce it around the same point in the playable's arc.
+
+When in doubt between "the genre says do X" and "the signature_details says do Y", **always pick Y.**
 
 ## Critical: do NOT emit base64 strings
 

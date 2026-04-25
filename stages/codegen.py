@@ -19,7 +19,7 @@ SKILLS_DIR = Path("skills")
 EXAMPLES_DIR = Path("examples")
 
 MODEL = "claude-opus-4-7"
-MAX_TOKENS = 16000
+MAX_TOKENS = 50000   # high-fidelity playables run 30–50K tokens; truncation = broken HTML
 
 # Skills loaded into the codegen session (sprite-extraction is for stage 4 only;
 # variant-tuning is for the variant generator, not codegen).
@@ -185,7 +185,7 @@ def generate(
     )
 
     client = _client()
-    response = client.messages.create(
+    with client.messages.stream(
         model=MODEL,
         max_tokens=MAX_TOKENS,
         system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
@@ -202,8 +202,16 @@ def generate(
                 ],
             }
         ],
-    )
+    ) as stream:
+        for _ in stream.text_stream:
+            pass  # drain; assembled response retrieved below
+        response = stream.get_final_message()
 
+    if response.stop_reason == "max_tokens":
+        raise RuntimeError(
+            f"codegen output truncated at MAX_TOKENS={MAX_TOKENS}; "
+            "bump the limit. truncated HTML is unsafe to ship"
+        )
     text_blocks = [b.text for b in response.content if b.type == "text"]
     if not text_blocks:
         raise RuntimeError("codegen response had no text content")
@@ -213,6 +221,10 @@ def generate(
         raise RuntimeError(
             f"codegen output missing required sentinel {INJECTION_SENTINEL!r}; "
             "Claude did not follow the asset injection convention"
+        )
+    if "</html>" not in html.lower():
+        raise RuntimeError(
+            "codegen output is missing </html> closing tag; HTML appears truncated"
         )
 
     injection = _build_assets_injection(asset_manifest, audio_manifest)

@@ -25,43 +25,92 @@ FILE_READY_TIMEOUT_S = 120
 FILE_POLL_INTERVAL_S = 2
 
 
-# --- schema (mirrors prompts/v1/semantic.md) ---
+# --- schema (mirrors prompts/v1/semantic.md v2) ---
 
 
 class Entity(BaseModel):
     name: str
     role: Literal[
-        "player_unit", "enemy", "projectile", "resource", "obstacle", "ui", "background"
+        "player_unit", "enemy", "projectile", "resource",
+        "obstacle", "ui", "background", "environment",
     ]
+    appearance: str
     behavior: str
-    visualDescription: str
+    spawn: str
+    approx_count_visible: str
+
+
+class Arena(BaseModel):
+    layout: str
+    camera: Literal[
+        "static", "scrolling-vertical", "scrolling-horizontal",
+        "follows-player", "zooms-on-action",
+    ]
+    regions: List[str]
+    convergence: Literal[
+        "player-static-enemy-approaches",
+        "both-converge",
+        "player-approaches-enemy-static",
+        "none",
+    ]
+
+
+class Interaction(BaseModel):
+    trigger: str
+    effect: str
+    cost: str
+    feedback: str
+
+
+class AdSpecific(BaseModel):
+    first_frame: str
+    first_interaction_at_s: float
+    tap_hint: str
+    end_card: str
 
 
 class Art(BaseModel):
-    style: str
+    style: Literal[
+        "cartoon", "pixel", "low-poly-3D", "vector", "painterly", "photoreal", "other"
+    ]
     palette: str
-    mood: str
+    mood: Literal["comedic", "tense", "epic", "cozy", "chaotic"]
+    scale_feel: str
 
 
 class AudioInfo(BaseModel):
     music: str
-    sfxNotes: List[str]
+    sfx_notes: List[str]
+
+
+class SpecificMoment(BaseModel):
+    t_s: float
+    what: str
+    why_it_matters: str
 
 
 class SemanticSpec(BaseModel):
+    title: str
     genre: Literal[
-        "lane-defense", "runner", "shooter", "merge", "puzzle", "tower", "idle", "other"
+        "lane-defense", "runner", "shooter", "merge", "puzzle",
+        "tower", "idle", "clicker", "rpg", "platformer", "other",
     ]
-    playerEntity: str
-    controls: str
-    winCondition: str
-    loseCondition: str
-    coreLoop: str
+    elevator_pitch: str
+    core_loop: str
+    arena: Arena
     entities: List[Entity]
-    pacing: str
+    interactions: List[Interaction]
+    progression: str
+    climax_moment: str
+    win_condition: str
+    lose_condition: str
+    expected_win_time_s: int
+    signature_details: List[str]
+    ad_specific: AdSpecific
     art: Art
     audio: AudioInfo
-    estimatedDifficulty: Literal["easy", "medium", "hard"]
+    specific_moments: List[SpecificMoment]
+    difficulty: Literal["easy", "medium", "hard"]
 
 
 # --- pipeline ---
