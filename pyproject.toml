@@ -1,0 +1,26 @@
+[project]
+name = "voodoo-playable"
+version = "0.1.0"
+description = "Video → playable HTML ad pipeline (Voodoo hackathon, Track 2)"
+requires-python = ">=3.10"
+dependencies = [
+    "anthropic>=0.40.0",
+    "google-genai>=0.3.0",
+    "click>=8.1.0",
+    "jsonschema>=4.20.0",
+    "Pillow>=10.0.0",
+    "ffmpeg-python>=0.2.0",
+    "playwright>=1.40.0",
+    "python-dotenv>=1.0.0",
+]
+
+[project.scripts]
+pipeline = "pipeline:cli"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+py-modules = ["pipeline"]
+packages = ["stages"]
