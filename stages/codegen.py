@@ -29,6 +29,7 @@ CODEGEN_SKILLS = [
     "applovin-compliance",
     "portrait-mobile-layout",
     "playable-ad-narrative",
+    "tutorial",
 ]
 
 INJECTION_SENTINEL = "/*ASSETS_INJECTION*/"

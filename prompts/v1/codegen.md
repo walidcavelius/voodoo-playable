@@ -85,10 +85,20 @@ When the user clicks "Generate":
 
 Note: `fetch` is permitted inside the dev panel because the dev panel is never shown in production (it requires `?dev=1` or triple-tap). The production ad code path has no `fetch` calls.
 
+### Intro teaser — mandatory 3-phase boot
+
+Every playable must open with the `pre_game → hint → play` state machine defined in the `tutorial` skill. Summary:
+
+1. **`pre_game` (2 s):** The simulation runs itself — entities move, attacks fire, damage numbers pop — but no input is accepted. The player watches the core loop play out. Duration: `CONFIG.intro.autoPlayMs`.
+2. **`hint` (min 0.8 s):** A pulsing ghost-hand overlay (`👆 Tap to Play`) appears over the primary interaction zone. The game simulation continues in the background. Duration: until first accepted `pointerdown`, minimum `CONFIG.intro.hintMinMs`.
+3. **`play`:** First accepted touch removes the overlay, unmutes audio, and hands control to the player.
+
+Use `simulateGameTick(dt)` extracted from the play loop so `pre_game` and `play` share identical logic. See the `tutorial` skill for the full implementation, CSS keyframe, CONFIG entries, and integration checklist.
+
 ### Loading and first interaction
 
-- **Time-to-first-interaction target: < 1.5 s.** Render a static splash + animated tap hint immediately. Decode base64 assets into `Image` / `Audio` objects in the background. Enable input the moment the first scene's assets are ready.
-- **Audio starts muted.** Unmute on first `pointerdown`.
+- **Time-to-first-interaction target: < 1.5 s.** Assets decode in the background during `pre_game`; the cinematic starts immediately.
+- **Audio starts muted.** Unmute on the first `pointerdown` that transitions `hint → play` (not during `pre_game` or `hint`).
 
 ### End-card and CTA
 
@@ -121,7 +131,7 @@ Your HTML must follow this skeleton (fill in everything marked `…`):
   // ASSETS and SOUNDS are provided by the injection above; do not redeclare.
 
   /* input handling (pointerdown -> logicalCoords) */
-  /* game state, scenes (boot -> play -> endcard) */
+  /* game state machine: boot → pre_game → hint → play → endcard */
   /* fixed-timestep loop */
   /* render */
   /* dev panel (lazy-built when ?dev=1 or triple-tap); includes AI Variant section */
