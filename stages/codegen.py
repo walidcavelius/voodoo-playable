@@ -112,13 +112,24 @@ def _build_assets_injection(asset_manifest: dict, audio_manifest: dict) -> str:
     for clip in audio_manifest.get("clips", []):
         sounds[clip["name"]] = f"data:audio/ogg;base64,{clip['ogg_b64']}"
 
+    # SOUNDS uses a Proxy so missing keys return a silent stub — playable code
+    # commonly does `SOUNDS["x"].play()` and would crash if extraction missed
+    # a clip the codegen referenced.
+    silent_stub = (
+        "{play:()=>Promise.resolve(),pause:()=>{},cloneNode:function(){return this;},"
+        "currentTime:0,volume:1,muted:false,loop:false}"
+    )
     return (
         "const ASSETS = Object.fromEntries(Object.entries("
         + json.dumps(assets)
         + ").map(([k,v])=>{const i=new Image();i.src=v;return [k,i];}));\n"
-        "const SOUNDS = Object.fromEntries(Object.entries("
+        "const __SOUND_MAP = Object.fromEntries(Object.entries("
         + json.dumps(sounds)
-        + ").map(([k,v])=>[k,new Audio(v)]));"
+        + ").map(([k,v])=>[k,new Audio(v)]));\n"
+        "const __SILENT_STUB = "
+        + silent_stub
+        + ";\n"
+        "const SOUNDS = new Proxy(__SOUND_MAP, { get(t, k){ return t[k] || __SILENT_STUB; } });"
     )
 
 

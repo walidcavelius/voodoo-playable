@@ -16,42 +16,82 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import re
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
+from psd_tools import PSDImage
 
 ASSETS_DIR = Path("assets")
 SPRITE_MAX = 256          # px on the long edge for sprites
 BG_W, BG_H = 720, 1280
 ASSET_BUDGET_BYTES = int(3 * 1024 * 1024)  # leaves ~1.5 MB for audio + ~0.5 MB for code
 
-EXTENSIONS = (".png", ".webp", ".jpg", ".jpeg")
+EXTENSIONS = (".png", ".webp", ".jpg", ".jpeg", ".psd", ".psb")
 BG_STEMS = ("background", "bg", "play_bg", "scene_bg")
+
+# Tokens that don't on their own make a meaningful match — colors, indices, sizes.
+# Without filtering these, "red_monster_unit" matches "Red Castle" via {red}.
+MODIFIER_TOKENS = {
+    "red", "blue", "green", "yellow", "purple", "white", "black", "gold", "silver",
+    "small", "big", "large", "tiny", "left", "right", "top", "bottom", "front", "back",
+    "first", "second", "third", "fourth", "fifth", "a", "b", "c", "d",
+    *(str(i) for i in range(20)),
+}
+
+# When an entity has these tokens but no token-overlap match in the folder, we'll
+# look for any unused "character-like" file as a last resort before placeholder.
+UNIT_HINT_TOKENS = {"unit", "monster", "enemy", "soldier", "warrior", "creature", "mob"}
+CHARACTER_FILE_HINTS = ("character", "char", "hero", "creature", "mob")
 
 
 # --- folder lookup ---
 
 
+def _tokens(s: str) -> set[str]:
+    """Tokenize on non-alphanumerics, lowercase."""
+    return set(re.findall(r"[a-z0-9]+", s.lower()))
+
+
 def _candidate_files(name: str) -> list[Path]:
-    """Find files in ASSETS_DIR matching `name`. Exact match first, then fuzzy substring."""
+    """Find files in ASSETS_DIR matching `name`, ranked by strong-token overlap.
+
+    "Strong" overlap excludes modifier tokens (color, index, size) — so
+    "player_mobile_castle" {player,mobile,castle} matches "Red Castle" via {castle}
+    (good), but "red_monster_unit" does NOT match "Red Castle" via {red} alone.
+    """
     if not ASSETS_DIR.exists():
         return []
-    name_norm = name.lower().replace("-", "_")
+    name_tokens = _tokens(name)
+    if not name_tokens:
+        return []
     for ext in EXTENSIONS:
-        p = ASSETS_DIR / (name_norm + ext)
+        p = ASSETS_DIR / (name.lower() + ext)
         if p.exists():
             return [p]
-    out: list[Path] = []
+    scored: list[tuple[int, int, str, Path]] = []
     for p in ASSETS_DIR.rglob("*"):
         if p.is_file() and p.suffix.lower() in EXTENSIONS:
-            stem_norm = p.stem.lower().replace("-", "_")
-            if name_norm in stem_norm or stem_norm in name_norm:
-                out.append(p)
-    return out
+            file_tokens = _tokens(p.stem)
+            overlap = name_tokens & file_tokens
+            strong = overlap - MODIFIER_TOKENS
+            if not strong:
+                continue
+            # neg for descending sort; lex name for stable tiebreak
+            scored.append((-len(strong), -len(overlap), p.name.lower(), p))
+    scored.sort()
+    return [p for _, _, _, p in scored]
 
 
 def _load_sprite(path: Path) -> Image.Image:
-    img = Image.open(path).convert("RGBA")
+    if path.suffix.lower() in (".psd", ".psb"):
+        img = PSDImage.open(str(path)).composite().convert("RGBA")
+    else:
+        img = Image.open(path).convert("RGBA")
+    # Trim transparent margins so sprites render at their true size
+    bbox = img.getbbox()
+    if bbox is not None:
+        img = img.crop(bbox)
     w, h = img.size
     long_edge = max(w, h)
     if long_edge > SPRITE_MAX:
@@ -145,11 +185,18 @@ def _fit_portrait(img: Image.Image) -> Image.Image:
 
 
 def _resolve_background(palette_text: str) -> tuple[Image.Image, str]:
-    for stem in BG_STEMS:
-        for ext in EXTENSIONS:
-            p = ASSETS_DIR / (stem + ext)
-            if p.exists():
-                return _fit_portrait(Image.open(p).convert("RGB")), "folder"
+    """Look for a background image anywhere under ASSETS_DIR (recursive)."""
+    if ASSETS_DIR.exists():
+        for p in ASSETS_DIR.rglob("*"):
+            if not p.is_file() or p.suffix.lower() not in EXTENSIONS:
+                continue
+            stem_norm = re.sub(r"[^a-z0-9]", "", p.stem.lower())
+            if stem_norm in BG_STEMS or any(s in stem_norm for s in BG_STEMS):
+                if p.suffix.lower() in (".psd", ".psb"):
+                    bg = PSDImage.open(str(p)).composite().convert("RGB")
+                else:
+                    bg = Image.open(p).convert("RGB")
+                return _fit_portrait(bg), "folder"
     return _make_background_gradient(palette_text), "gradient"
 
 
@@ -166,15 +213,12 @@ def _encode_png_b64(img: Image.Image) -> tuple[str, int]:
 # --- main ---
 
 
-def _resolve_entity(name: str) -> tuple[Image.Image, str]:
-    candidates = _candidate_files(name)
-    if candidates:
-        return _load_sprite(candidates[0]), "folder"
-    return _make_placeholder(name), "placeholder"
-
-
 def build(semantic_spec: dict, technical_spec: dict, normalized_video: Path) -> dict:
     """Resolve every entity in technical_spec.assetMap to a sprite, with fallbacks.
+
+    Greedy dedup: each folder file is used at most once across entities. Entities
+    are processed in assetMap declaration order; later entities skip already-claimed
+    files and fall back to the next ranked candidate, then to placeholder.
 
     `normalized_video` is unused in v1; reserved for the SAM 2 sprite-extraction spike.
     """
@@ -184,11 +228,39 @@ def build(semantic_spec: dict, technical_spec: dict, normalized_video: Path) -> 
     entities: dict[str, dict] = {}
     total_bytes = 0
     drops: list[str] = []
+    used_files: set[Path] = set()
+
+    def _character_fallback() -> Path | None:
+        """Any unused character-like file in the asset folder."""
+        if not ASSETS_DIR.exists():
+            return None
+        for p in sorted(ASSETS_DIR.rglob("*")):
+            if not p.is_file() or p.suffix.lower() not in EXTENSIONS:
+                continue
+            if p in used_files:
+                continue
+            stem = p.stem.lower()
+            if any(h in stem for h in CHARACTER_FILE_HINTS):
+                return p
+        return None
 
     for entity_name, slot in asset_map.items():
         if slot.get("role") == "background":
             continue  # backgrounds resolved separately, always
-        img, source = _resolve_entity(entity_name)
+        candidate = next(
+            (p for p in _candidate_files(entity_name) if p not in used_files),
+            None,
+        )
+        # Last-resort: unit-type entity, no token match → any unused character file
+        if candidate is None and _tokens(entity_name) & UNIT_HINT_TOKENS:
+            candidate = _character_fallback()
+        if candidate is not None:
+            used_files.add(candidate)
+            img = _load_sprite(candidate)
+            source = "folder"
+        else:
+            img = _make_placeholder(entity_name)
+            source = "placeholder"
         b64, raw_bytes = _encode_png_b64(img)
         entities[entity_name] = {
             "png_b64": b64,
