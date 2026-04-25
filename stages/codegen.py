@@ -35,9 +35,14 @@ INJECTION_SENTINEL = "/*ASSETS_INJECTION*/"
 
 
 def _client() -> anthropic.Anthropic:
+    """Pin base_url to api.anthropic.com.
+
+    Bypasses any ANTHROPIC_BASE_URL override (e.g. Datadog's internal AI gateway)
+    so the hackathon-credit key hits Anthropic directly.
+    """
     if not os.environ.get("ANTHROPIC_API_KEY"):
         raise RuntimeError("ANTHROPIC_API_KEY is not set")
-    return anthropic.Anthropic()
+    return anthropic.Anthropic(base_url="https://api.anthropic.com")
 
 
 def _read_skills() -> str:
@@ -49,13 +54,49 @@ def _read_skills() -> str:
     return "\n\n---\n\n".join(chunks)
 
 
+EXAMPLE_BUDGET_CHARS = 20_000  # per example; head + body open + start of script
+
+
+def _strip_data_uris(html: str) -> str:
+    """Replace base64 payloads in `data:` URIs with a placeholder."""
+    html = re.sub(
+        r'data:image/[\w.+-]+;base64,[A-Za-z0-9+/=]+',
+        'data:image/png;base64,<OMITTED>',
+        html,
+    )
+    html = re.sub(
+        r'data:audio/[\w.+-]+;base64,[A-Za-z0-9+/=]+',
+        'data:audio/ogg;base64,<OMITTED>',
+        html,
+    )
+    return html
+
+
+def _summarize_example(html: str) -> str:
+    """Strip data URIs, then truncate to ~EXAMPLE_BUDGET_CHARS.
+
+    Real Voodoo playables embed a multi-MB minified VSDK plus game code; that is
+    not what we want Claude to mimic. The structural shell — meta tags, body
+    skeleton, script entry, end-card pattern — sits in the first ~20 KB.
+    """
+    stripped = _strip_data_uris(html)
+    if len(stripped) <= EXAMPLE_BUDGET_CHARS:
+        return stripped
+    omitted = len(stripped) - EXAMPLE_BUDGET_CHARS
+    return (
+        stripped[:EXAMPLE_BUDGET_CHARS]
+        + f"\n\n<!-- ... [{omitted} chars omitted: minified VSDK + game logic + assets] ... -->\n"
+        "</body>\n</html>"
+    )
+
+
 def _read_examples() -> str:
-    htmls = sorted(EXAMPLES_DIR.glob("*.html"))[:2]
+    htmls = sorted(EXAMPLES_DIR.rglob("*.html"))[:2]
     if not htmls:
         return "(no example playables provided yet — fall back on the structure described in the prompt)"
     chunks = []
     for p in htmls:
-        chunks.append(f"### Example: {p.name}\n\n```html\n{p.read_text()}\n```")
+        chunks.append(f"### Example: {p.name}\n\n```html\n{_summarize_example(p.read_text())}\n```")
     return "\n\n---\n\n".join(chunks)
 
 

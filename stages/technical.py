@@ -62,9 +62,14 @@ class TechnicalSpec(BaseModel):
 
 
 def _client() -> anthropic.Anthropic:
+    """Pin base_url to api.anthropic.com.
+
+    Bypasses any ANTHROPIC_BASE_URL override (e.g. Datadog's internal AI gateway)
+    so the hackathon-credit key hits Anthropic directly.
+    """
     if not os.environ.get("ANTHROPIC_API_KEY"):
         raise RuntimeError("ANTHROPIC_API_KEY is not set")
-    return anthropic.Anthropic()
+    return anthropic.Anthropic(base_url="https://api.anthropic.com")
 
 
 def _tool_schema() -> dict:
