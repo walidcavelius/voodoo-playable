@@ -17,8 +17,8 @@ from pydantic import BaseModel, ValidationError
 PROMPT_PATH = Path("prompts/v1/semantic.md")
 
 # Models — Flash is the default; Pro is the heavy fallback.
-MODEL_FAST = "gemini-2.5-flash"
-MODEL_HEAVY = "gemini-2.5-pro"
+MODEL_FAST = "gemini-3.1-pro-preview"
+MODEL_HEAVY = "gemini-3.1-pro-preview"
 
 # How long to wait for the Files API to mark the upload ACTIVE.
 FILE_READY_TIMEOUT_S = 120
@@ -148,10 +148,17 @@ def _upload_and_wait(client: genai.Client, video: Path):
     return file
 
 
-def _call(client: genai.Client, model: str, file, prompt: str) -> SemanticSpec:
+def _call(client: genai.Client, model: str, files: list, prompt: str) -> SemanticSpec:
+    # Interleave label + file for each video so Gemini can cross-reference them
+    contents: list = []
+    for i, f in enumerate(files):
+        contents.append(f"Video {i + 1} of {len(files)}:")
+        contents.append(f)
+    contents.append(prompt)
+
     response = client.models.generate_content(
         model=model,
-        contents=[file, prompt],
+        contents=contents,
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
             response_schema=SemanticSpec,
@@ -161,22 +168,27 @@ def _call(client: genai.Client, model: str, file, prompt: str) -> SemanticSpec:
     return SemanticSpec.model_validate_json(response.text)
 
 
-def analyze(video: Path) -> dict:
-    """Analyze the normalized video and return a SemanticSpec dict.
+def analyze(videos: Path | list[Path]) -> dict:
+    """Analyze one or more normalized videos and return a SemanticSpec dict.
 
-    Strategy: try Flash twice; if both fail validation, escalate to Pro once.
+    Multiple videos of the same game are uploaded together so Gemini can
+    cross-reference them for a more precise spec.
+    Strategy: try Fast twice; if both fail validation, escalate to Heavy once.
     """
+    if isinstance(videos, Path):
+        videos = [videos]
+
     if not PROMPT_PATH.exists():
         raise FileNotFoundError(f"prompt missing: {PROMPT_PATH}")
     prompt = PROMPT_PATH.read_text()
 
     client = _client()
-    file = _upload_and_wait(client, video)
+    files = [_upload_and_wait(client, v) for v in videos]
 
     last_err: Exception | None = None
     for attempt, model in enumerate([MODEL_FAST, MODEL_FAST, MODEL_HEAVY]):
         try:
-            spec = _call(client, model, file, prompt)
+            spec = _call(client, model, files, prompt)
             return spec.model_dump()
         except ValidationError as e:
             last_err = e
