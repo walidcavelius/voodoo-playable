@@ -24,13 +24,19 @@ You are generating a **single self-contained HTML file** that runs as a playable
 
 The pipeline's whole purpose is to faithfully reproduce a specific game. That means:
 
-1. **`SEMANTIC_SPEC.signature_details` overrides genre defaults — implement them literally.** If the spec says "castles roll toward each other on tank treads", both castles must move toward each other at runtime. Do not flatten this into "stationary defender, mobile attacker" because that's how generic lane-defense usually works. Genre is a starting point, signature_details is the destination.
-2. **`SEMANTIC_SPEC.arena` dictates layout.** If `arena.convergence == "both-converge"`, both player and enemy entities must be in motion. If `arena.regions` describes a "bottom unit selection bar with 3 unit icons + cooldown timers", that is what you build — not a generic HUD.
-3. **`SEMANTIC_SPEC.interactions` is the literal contract for input.** If `trigger == "tap unit icon at bottom"` with `cost == "per-unit cooldown"` and `effect == "spawns selected unit on a free platform inside the moving castle"`, your `pointerdown` handler must do exactly that — including the platform constraint.
-4. **`SEMANTIC_SPEC.climax_moment`** is the peak you build toward. The play scene must escalate to a moment recognizable as the climax described.
-5. **Use `specific_moments` as ground truth.** If a moment at t=18s describes a third unit type with explosive rounds, your progression must introduce it around the same point in the playable's arc.
+1. **`SEMANTIC_SPEC.primary_input` is the most important field — implement it literally before anything else.** This describes the single repeated finger motion that *is* the gameplay. If `verb == "throw"` and `literal_motion_description` says "the player's finger drags from inside the castle and releases, launching a projectile along that path", your input handler must implement exactly that — a `pointerdown` inside the castle, a drag tracking aim, and a `pointerup` that fires a projectile along the dragged vector. **Do not** add intermediate steps the spec doesn't describe (e.g., don't insert a "tap to select unit" step before the throw if `primary_input` is just a throw; the unit-select bar is UI navigation, not gameplay).
 
-When in doubt between "the genre says do X" and "the signature_details says do Y", **always pick Y.**
+2. **`SEMANTIC_SPEC.signature_details` overrides genre defaults — implement them literally.** If the spec says "castles roll toward each other on tank treads", both castles must move toward each other at runtime. Do not flatten this into "stationary defender, mobile attacker" because that's how generic games of the genre usually work. Genre is a starting point, signature_details is the destination.
+
+3. **`SEMANTIC_SPEC.arena` dictates layout.** If `arena.convergence == "both-converge"`, both player and enemy entities must be in motion. If `arena.regions` describes a "bottom unit selection bar with 3 unit icons + cooldown timers", that is what you build — not a generic HUD.
+
+4. **`SEMANTIC_SPEC.interactions` is the input contract.** Each entry is one continuous touch event. If there's only one interaction in the array, the game has only one input mode — do not add extra ones.
+
+5. **`SEMANTIC_SPEC.climax_moment`** is the peak you build toward. The play scene must escalate to a moment recognizable as the climax described.
+
+6. **Use `specific_moments` as ground truth.** If a moment at t=18s describes a third unit type with explosive rounds, your progression must introduce it around the same point in the playable's arc.
+
+When in doubt between "the genre says do X" and "the spec says do Y", **always pick Y.** When in doubt about input behavior, defer to `primary_input.literal_motion_description` over any narrative phrasing elsewhere in the spec.
 
 ## Critical: do NOT emit base64 strings
 

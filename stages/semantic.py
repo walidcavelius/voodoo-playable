@@ -55,6 +55,16 @@ class Arena(BaseModel):
     ]
 
 
+class PrimaryInput(BaseModel):
+    verb: Literal[
+        "throw", "drag-and-release", "tap", "hold", "swipe",
+        "drag", "tilt", "flick", "slide", "pinch",
+    ]
+    what_player_directly_controls: str
+    what_happens_on_release_or_tap: str
+    literal_motion_description: str
+
+
 class Interaction(BaseModel):
     trigger: str
     effect: str
@@ -96,6 +106,7 @@ class SemanticSpec(BaseModel):
         "tower", "idle", "clicker", "rpg", "platformer", "other",
     ]
     elevator_pitch: str
+    primary_input: PrimaryInput
     core_loop: str
     arena: Arena
     entities: List[Entity]

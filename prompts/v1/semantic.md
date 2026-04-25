@@ -15,6 +15,13 @@ Return JSON matching this schema. No prose before or after. No markdown fences.
 
   "elevator_pitch": "<2–3 sentences: what the player does, what they're trying to achieve, what makes it satisfying>",
 
+  "primary_input": {
+    "verb": "throw | drag-and-release | tap | hold | swipe | drag | tilt | flick | slide | pinch",
+    "what_player_directly_controls": "<the single thing the player's finger is moving in the moment of action — e.g. 'a projectile aim line', 'the player character's position', 'a slingshot pullback'>",
+    "what_happens_on_release_or_tap": "<the in-game effect at the moment input completes — e.g. 'a projectile launches along the dragged trajectory and arcs toward the target'>",
+    "literal_motion_description": "<narrate it as if for a blindfolded person: 'the player's finger touches inside their castle, drags upward toward the enemy, releases, and a projectile flies along that path'. One sentence, all motion, no game-world abstractions like 'deploys' or 'spawns'.>"
+  },
+
   "core_loop": "<4–8 sentences. The smallest repeated unit of gameplay, end-to-end. Be concrete: 'player taps a unit icon at the bottom; the selected unit appears on a platform inside the player's castle; the unit auto-fires rockets at the enemy castle which is rolling toward them; player must keep deploying units faster than the cooldown to apply continuous damage; when the enemy castle's HP bar empties, the player wins.' Mention costs, cooldowns, resources, feedback.>",
 
   "arena": {
@@ -95,20 +102,24 @@ Return JSON matching this schema. No prose before or after. No markdown fences.
 
 1. **Bias toward specificity.** "Player taps to spawn" is what 100 games do. "Player taps a unit icon at the bottom of the screen, which spawns the selected unit on the next free platform inside their *moving* castle, consuming a per-unit cooldown" is what *this* game does. Always prefer the second.
 
-2. **`signature_details` must contain at least 3 items.** If you can't name three things that distinguish this game from a generic example of its genre, you haven't watched closely enough. Examples for various games:
+2. **`primary_input` is the most important field. Get this right or nothing else matters.** Identify the *single core action* the player repeats — the literal finger motion they perform over and over. UI scaffolding (menus, selection bars, score displays) is NOT the primary input. If the game shows a selection bar AND a throw motion, the primary input is the throw, not the selection. The selection is preparatory UI.
+
+3. **Each `interactions[]` entry must correspond to one continuous touch event.** A drag-from-A-to-B-and-release is ONE interaction, not three. Only split into multiple entries when the player's finger lifts between them. If you find yourself describing a sequence like "tap → then drag → then release", that is one interaction.
+
+4. **`signature_details` must contain at least 3 items.** If you can't name three things that distinguish this game from a generic example of its genre, you haven't watched closely enough. At least one of them should describe the player's literal physical action (the verb they perform). Examples:
+   - "the player's finger drags from inside their castle outward and releases — projectiles arc along the dragged path, like a slingshot"
    - "tower stack: blocks must align horizontally or get sliced off — misalignment compounds and the tower narrows over time"
    - "merge runner: characters merge by walking onto the same lane, not by tapping"
-   - "shooter: the player ship is locked to the bottom edge but can rotate freely, not just slide left/right"
 
-3. **`specific_moments` must have at least 3 entries.** Anchor your description in concrete frames at concrete timestamps. This grounds the rest of the spec.
+5. **`specific_moments` must have at least 3 entries.** Anchor your description in concrete frames at concrete timestamps. This grounds the rest of the spec.
 
-4. **Use snake_case** for entity names so downstream stages can reference them as keys.
+6. **Use snake_case** for entity names so downstream stages can reference them as keys.
 
-5. **`genre` must be from the listed values.** Add `"other"` if nothing fits and let `core_loop` / `signature_details` carry the load.
+7. **`genre` must be from the listed values.** Add `"other"` if nothing fits and let `core_loop` / `signature_details` carry the load.
 
-6. **Distinguish gameplay from ad framing.** `ad_specific` is the only place to describe ad scaffolding (logos, end-card, "Download Now"). Everywhere else, describe the game underneath the ad.
+8. **Distinguish gameplay from ad framing.** `ad_specific` is the only place to describe ad scaffolding (logos, end-card, "Download Now"). Everywhere else, describe the game underneath the ad.
 
-7. **No marketing language.** Describe what's on screen, not what the ad is selling. "Action-packed gameplay!" is useless. "Enemy castles spawn from the top edge every 6 seconds and march downward at constant speed" is useful.
+9. **No marketing language.** Describe what's on screen, not what the ad is selling. "Action-packed gameplay!" is useless. "Enemy castles spawn from the top edge every 6 seconds and march downward at constant speed" is useful.
 
 ## Failure modes to avoid
 
@@ -119,3 +130,5 @@ Return JSON matching this schema. No prose before or after. No markdown fences.
 - Skipping `signature_details` because "the genre is enough" — it never is
 - Glossing over the climax moment — that's what the ad is selling
 - Estimating numbers you can't see; say "unknown" instead of guessing
+- **Confusing UI flow with gameplay**: if a video shows "tap weapon icon → drag to throw", the gameplay is the *throw*. The weapon select is UI navigation. The primary_input.verb should be `throw`, not `tap`. The finger motion the player repeats hundreds of times in real play is the primary_input — the icon-tap happens once per weapon-switch.
+- **Inferring complexity that isn't there**: if the player's finger never lifts between two motions, those motions are one interaction. Don't decompose continuous gestures into sequences just because they have multiple in-game effects.
