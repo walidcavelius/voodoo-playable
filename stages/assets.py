@@ -272,6 +272,7 @@ def build(semantic_spec: dict, technical_spec: dict, normalized_video: Path) -> 
     art_style = art.get("style", "")
     art_mood = art.get("mood", "")
     use_scenario = scenario.is_configured()
+    pending_scenario: list[dict] = []  # filled when an entity falls to placeholder
 
     for entity_name, slot in asset_map.items():
         if slot.get("role") == "background":
@@ -314,10 +315,23 @@ def build(semantic_spec: dict, technical_spec: dict, normalized_video: Path) -> 
                 img = _load_sprite(char)
                 source = "folder"
 
-        # 4. Placeholder
+        # 4. Placeholder + record for the sidecar so an AI session can upgrade it later
         if img is None:
             img = _make_placeholder(entity_name)
             source = "placeholder"
+            sem_entity = semantic_entities.get(entity_name, {})
+            pending_scenario.append(
+                {
+                    "entity_name": entity_name,
+                    "role": slot.get("role", "obstacle"),
+                    "appearance": sem_entity.get("appearance", ""),
+                    "behavior": sem_entity.get("behavior", ""),
+                    "art_style": art_style,
+                    "art_palette": palette,
+                    "art_mood": art_mood,
+                    "save_to": str(ASSETS_DIR / f"Generated_{entity_name}.png"),
+                }
+            )
         b64, raw_bytes = _encode_png_b64(img)
         entities[entity_name] = {
             "png_b64": b64,
@@ -340,9 +354,20 @@ def build(semantic_spec: dict, technical_spec: dict, normalized_video: Path) -> 
     if total_bytes > ASSET_BUDGET_BYTES:
         drops.append(f"over_budget:{total_bytes}>{ASSET_BUDGET_BYTES}")
 
+    # Reference images the sidecar should upload as Scenario style refs.
+    references: list[str] = []
+    if ASSETS_DIR.exists():
+        for p in sorted(ASSETS_DIR.rglob("*")):
+            if p.is_file() and p.suffix.lower() in EXTENSIONS:
+                references.append(str(p))
+
     return {
         "entities": entities,
         "background": background,
         "total_bytes": total_bytes,
         "budget_drops": drops,
+        "pending_scenario": {
+            "to_generate": pending_scenario,
+            "reference_images": references,
+        } if pending_scenario else None,
     }

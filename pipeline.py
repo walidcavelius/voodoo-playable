@@ -103,6 +103,22 @@ def run(video: Path, out_path: Path | None, no_cache: bool, skip_verify: bool) -
         write_cache(p, audio_manifest)
     click.echo(f"assets ready: {len(asset_manifest['entities'])} sprites, {len(audio_manifest['clips'])} sfx")
 
+    # Sidecar: if any entity fell back to placeholder, emit a task list an AI
+    # session can fulfill via the Scenario MCP. Pipeline still continues with
+    # placeholders so it produces something runnable; user re-runs after fulfilling.
+    pending = asset_manifest.get("pending_scenario")
+    if pending and pending.get("to_generate"):
+        pending_path = cdir / "scenario_pending.json"
+        pending_path.write_text(json.dumps(pending, indent=2))
+        n = len(pending["to_generate"])
+        click.echo(click.style(
+            f"\n{n} entities are placeholders. To upgrade with Scenario:\n"
+            f"  1. Open an AI session (claude or opencode) authenticated to Scenario MCP\n"
+            f"  2. Ask it to follow prompts/v1/scenario_fulfill.md on {pending_path}\n"
+            f"  3. Re-run with --no-cache (or delete cache/{vhash}/assets.json)\n",
+            fg="cyan",
+        ))
+
     # Stage 5: codegen
     html = codegen.generate(
         semantic_spec=semantic_spec,
