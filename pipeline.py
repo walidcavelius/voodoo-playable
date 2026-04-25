@@ -13,7 +13,7 @@ import anthropic
 import click
 from dotenv import load_dotenv
 
-from stages import assets, audio, codegen, ingest, semantic, technical, verify
+from stages import assets, audio, codegen, ingest, scenario, semantic, technical, verify
 
 load_dotenv()
 
@@ -120,6 +120,39 @@ def run(video: Path, out_path: Path | None, no_cache: bool, skip_verify: bool) -
     if not skip_verify:
         verdict = verify.run(out_path, semantic_spec)
         click.echo(f"verify: {verdict.get('status')}")
+
+
+@click.group(name="scenario")
+def scenario_cli():
+    """Scenario integration commands."""
+
+
+cli.add_command(scenario_cli)
+
+
+@scenario_cli.command("upload-refs")
+@click.option(
+    "--dir", "asset_dir",
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    default=Path("assets"),
+    help="Asset folder to upload as style references (default: assets/).",
+)
+def scenario_upload_refs(asset_dir: Path) -> None:
+    """Upload every image under DIR to Scenario as style references.
+
+    Idempotent: files already in cache/scenario_references.json are skipped.
+    The pipeline's asset stage will pass these IDs to every Scenario generation
+    so produced sprites match the existing art style.
+    """
+    if not scenario.is_configured():
+        click.echo(
+            "SCENARIO_API_KEY is not set. Generate one at "
+            "https://app.scenario.com → Settings → API and add to .env",
+            err=True,
+        )
+        sys.exit(1)
+    cache = scenario.upload_references(asset_dir)
+    click.echo(f"reference cache now contains {len(cache)} assets")
 
 
 def _apply_role_multipliers(technical_spec: dict, role_multipliers: dict) -> dict:

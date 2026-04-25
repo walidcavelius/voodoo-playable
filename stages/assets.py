@@ -22,6 +22,8 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 from psd_tools import PSDImage
 
+from . import scenario
+
 ASSETS_DIR = Path("assets")
 SPRITE_MAX = 256          # px on the long edge for sprites
 BG_W, BG_H = 720, 1280
@@ -88,7 +90,28 @@ def _load_sprite(path: Path) -> Image.Image:
         img = PSDImage.open(str(path)).composite().convert("RGBA")
     else:
         img = Image.open(path).convert("RGBA")
-    # Trim transparent margins so sprites render at their true size
+    return _post_process_sprite(img)
+
+
+def _whitekey_to_transparent(img: Image.Image, threshold: int = 240) -> Image.Image:
+    """Make near-white pixels transparent. Scenario outputs on white backgrounds
+    per our prompt — this turns them into transparent-edge sprites."""
+    img = img.convert("RGBA")
+    new_data = []
+    for r, g, b, a in img.getdata():
+        if r > threshold and g > threshold and b > threshold:
+            new_data.append((r, g, b, 0))
+        else:
+            new_data.append((r, g, b, a))
+    img.putdata(new_data)
+    return img
+
+
+def _post_process_sprite(img: Image.Image) -> Image.Image:
+    """Trim transparent margins, downscale to SPRITE_MAX. Used for both folder
+    sprites and Scenario-generated sprites; the latter are passed through
+    `_whitekey_to_transparent` first by the caller."""
+    img = img.convert("RGBA")
     bbox = img.getbbox()
     if bbox is not None:
         img = img.crop(bbox)
@@ -244,21 +267,55 @@ def build(semantic_spec: dict, technical_spec: dict, normalized_video: Path) -> 
                 return p
         return None
 
+    semantic_entities = {e["name"]: e for e in semantic_spec.get("entities", [])}
+    art = semantic_spec.get("art", {})
+    art_style = art.get("style", "")
+    art_mood = art.get("mood", "")
+    use_scenario = scenario.is_configured()
+
     for entity_name, slot in asset_map.items():
         if slot.get("role") == "background":
             continue  # backgrounds resolved separately, always
+
+        # 1. Strong-token folder match (real game asset, best fidelity)
         candidate = next(
             (p for p in _candidate_files(entity_name) if p not in used_files),
             None,
         )
-        # Last-resort: unit-type entity, no token match → any unused character file
-        if candidate is None and _tokens(entity_name) & UNIT_HINT_TOKENS:
-            candidate = _character_fallback()
+        img: Image.Image | None = None
+        source = "placeholder"
+
         if candidate is not None:
             used_files.add(candidate)
             img = _load_sprite(candidate)
             source = "folder"
-        else:
+
+        # 2. Scenario generation (style-matched via cached reference IDs)
+        if img is None and use_scenario:
+            sem_entity = semantic_entities.get(entity_name, {})
+            scenario_img = scenario.generate_for_entity(
+                entity_name=entity_name,
+                role=slot.get("role", "obstacle"),
+                appearance=sem_entity.get("appearance", ""),
+                art_style=art_style,
+                art_palette=palette,
+                art_mood=art_mood,
+                aspect_ratio="1:1",
+            )
+            if scenario_img is not None:
+                img = _post_process_sprite(_whitekey_to_transparent(scenario_img))
+                source = "scenario"
+
+        # 3. Character fallback for unit-type entities (loose match, last-resort folder)
+        if img is None and _tokens(entity_name) & UNIT_HINT_TOKENS:
+            char = _character_fallback()
+            if char is not None:
+                used_files.add(char)
+                img = _load_sprite(char)
+                source = "folder"
+
+        # 4. Placeholder
+        if img is None:
             img = _make_placeholder(entity_name)
             source = "placeholder"
         b64, raw_bytes = _encode_png_b64(img)
