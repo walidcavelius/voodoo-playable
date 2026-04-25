@@ -30,6 +30,7 @@ CODEGEN_SKILLS = [
     "portrait-mobile-layout",
     "playable-ad-narrative",
     "dynamic-camera",
+    "tutorial",
 ]
 
 INJECTION_SENTINEL = "/*ASSETS_INJECTION*/"
