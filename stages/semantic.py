@@ -18,7 +18,7 @@ PROMPT_PATH = Path("prompts/v1/semantic.md")
 
 # Models — Flash is the default; Pro is the heavy fallback.
 MODEL_FAST = "gemini-3.1-pro-preview"
-MODEL_HEAVY = "gemini-3.1-pro-preview"
+MODEL_HEAVY = "gemini-2.5-flash"
 
 # How long to wait for the Files API to mark the upload ACTIVE.
 FILE_READY_TIMEOUT_S = 120

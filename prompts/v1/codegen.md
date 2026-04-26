@@ -17,6 +17,26 @@ You are generating a **single self-contained HTML file** that runs as a playable
 - `TECHNICAL_SPEC` — the build plan: `tunables`, `scenes`, `layout`, `assetMap`. Authoritative for *structure*.
 - `ASSET_KEYS` — list of entity names available as sprites (you reference them as `ASSETS["name"]`).
 - `SOUND_KEYS` — list of sound clip names available (you reference them as `SOUNDS["name"]`).
+
+## Damage state rendering — mandatory when damage_states > 0
+
+Some entities have multiple destruction-level sprites injected alongside their base sprite. When `ASSET_KEYS` lists an entry with `damage_states > 0`, you **must** swap the rendered sprite based on the entity's current HP fraction using this convention:
+
+```js
+function getDamageSprite(entityName, hpFraction, damageStateCount) {
+  if (damageStateCount === 0 || hpFraction >= 1) return ASSETS[entityName];
+  const i = Math.min(
+    Math.floor((1 - hpFraction) * damageStateCount),
+    damageStateCount - 1
+  );
+  return ASSETS[`${entityName}__damage_${i}`];
+}
+```
+
+- `hpFraction` is `currentHp / maxHp`, clamped to `[0, 1]`.
+- Index 0 is the lightest damage, the last index is near-destroyed.
+- Call this function in your render path wherever you draw the entity, passing its live HP fraction.
+- Do not hardcode thresholds — always derive them from `damageStateCount` so the formula works for any number of states.
 - `SKILLS` — concatenated content from `skills/*/SKILL.md`. Apply them.
 - `EXAMPLES` — two reference Voodoo playables (full HTML). Mirror their **structure, scaling, and CTA pattern**, not their gameplay.
 
@@ -140,6 +160,20 @@ Your HTML must follow this skeleton (fill in everything marked `…`):
 </body>
 </html>
 ```
+
+## Hit & explosion animations — mandatory
+
+Every impact (projectile hitting castle, unit, or ground) must trigger a layered effect composed of all four of:
+
+1. **Sparks** — fast radial particles, fire-colored (white/orange/yellow) for rockets, tint-matched for bullets. ~12–22 particles, gravity pulls them down, fade over ~0.55 s.
+2. **Debris chunks** — slow rectangular particles (small `fillRect`) arcing upward then falling with strong gravity, bounce once off `GROUND_Y` with damped velocity. 4–10 chunks, earthy/stone colors. Fade over ~1.2 s.
+3. **Smoke puffs** — 3–6 semi-transparent gray circles that rise slowly, grow in radius, fade over ~1 s.
+4. **Shockwave ring** — a single `ctx.arc` stroke expanding from ~8 px to ~200 px over ~0.45 s, alpha fades as radius grows. Fire-orange for big hits, white for small.
+5. **Screen flash** — white `fillRect` over the full logical canvas, alpha 0.12–0.28, decays in ~0.15–0.25 s. Big hits (castle) get a stronger flash than unit hits.
+
+Implement as typed particles: `{type: "spark"|"debris"|"smoke", ...}` so each has the right physics. Keep rings in a separate `rings[]` array updated and drawn in world space. Flash is a single `flash` state object drawn in screen space after `ctx.restore()`.
+
+Rocket trails must use a fire gradient — orange/yellow near the rocket head fading to gray smoke at the tail. Vary particle radius along the trail (larger near head).
 
 ## Quality bar
 

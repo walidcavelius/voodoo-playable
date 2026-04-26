@@ -19,7 +19,7 @@ from pydantic import BaseModel
 DEFAULT_MAX_ITERATIONS = 2
 HARD_TIMEOUT_S = 180
 CLAUDE_VISION_MODEL = "claude-sonnet-4-6"
-GEMINI_VISION_MODEL = "gemini-3.1-pro-preview"
+GEMINI_VISION_MODEL = "gemini-2.5-flash"
 
 
 # --- clients ---

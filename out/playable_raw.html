@@ -1,0 +1,808 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Castle Clashers</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{width:100%;height:100%;background:#000;overflow:hidden;touch-action:none}
+canvas{display:block;position:absolute;top:50%;left:50%;transform:translate(-50%,-50%)}
+#dev-panel{display:none;position:fixed;top:0;right:0;width:260px;max-height:100vh;overflow-y:auto;
+  background:rgba(0,0,0,.85);color:#fff;font:12px monospace;padding:10px;z-index:999}
+#dev-panel h3{font-size:13px;margin-bottom:6px;color:#aef}
+#dev-panel label{display:block;margin:4px 0 1px}
+#dev-panel input[type=range]{width:100%}
+#dev-panel .group{margin-bottom:10px;border-top:1px solid #444;padding-top:6px}
+#dev-panel .ai-section{margin-top:10px;border-top:1px solid #f80;padding-top:8px}
+#dev-panel .ai-section h4{color:#f80;margin-bottom:6px}
+#dev-panel .ai-input{width:100%;margin-bottom:4px;background:#222;border:1px solid #555;color:#fff;padding:4px}
+#dev-panel .ai-btn{width:100%;padding:5px;background:#f80;border:none;color:#000;cursor:pointer;font-weight:bold}
+#toast{position:fixed;bottom:40px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,.8);
+  color:#fff;padding:8px 16px;border-radius:20px;font:13px sans-serif;opacity:0;transition:opacity .3s;
+  pointer-events:none;z-index:1000;white-space:nowrap}
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="dev-panel"></div>
+<div id="toast"></div>
+<script>
+/*ASSETS_INJECTION*/
+"use strict";
+
+const STORE_URL = "https://example.com";
+
+const CONFIG = {
+  castle: { speedPxPerS: 15 },
+  enemy: { fireIntervalMs: 2000, castleHp: 1000, damage: 100 },
+  projectile: { flightTimeMs: 800, arcHeightPx: 200 },
+  destruction: { chunkCount: 6 },
+  input: { dragSensitivity: 1 },
+  player: { castleHp: 1000, damage: 150 },
+  cosmetic: { environmentIndex: 0, explosionScale: 1 },
+  camera: { zoomMin: 0.6, zoomMax: 1.3, zoomSpeed: 0.04, panSpeed: 0.05, shakeDuration: 120, shakeMagnitude: 9 },
+};
+
+const TUNABLES_META = {
+  "castle.speedPxPerS":     { min: 6,   max: 37.5, step: 1,   role: "pacing" },
+  "enemy.fireIntervalMs":   { min: 600, max: 6000, step: 100, role: "pacing" },
+  "projectile.flightTimeMs":{ min: 240, max: 2400, step: 50,  role: "pacing" },
+  "projectile.arcHeightPx": { min: 50,  max: 500,  step: 10,  role: "feel" },
+  "destruction.chunkCount": { min: 2,   max: 15,   step: 1,   role: "feel" },
+  "input.dragSensitivity":  { min: 0.5, max: 2,    step: 0.1, role: "feel" },
+  "player.castleHp":        { min: 500, max: 3000, step: 50,  role: "difficulty" },
+  "enemy.castleHp":         { min: 500, max: 3000, step: 50,  role: "difficulty" },
+  "player.damage":          { min: 75,  max: 450,  step: 10,  role: "difficulty" },
+  "enemy.damage":           { min: 50,  max: 300,  step: 10,  role: "difficulty" },
+  "cosmetic.environmentIndex":{ min: 0, max: 2,    step: 1,   role: "cosmetic" },
+  "cosmetic.explosionScale":{ min: 0.5, max: 3,    step: 0.1, role: "cosmetic" },
+};
+
+// — URL param overrides —
+(function(){
+  const p = new URLSearchParams(location.search);
+  p.forEach((val, key) => {
+    const k = key.replace(/_/g, ".");
+    if (!(k in TUNABLES_META)) return;
+    const m = TUNABLES_META[k];
+    const v = Math.max(m.min, Math.min(m.max, parseFloat(val)));
+    const parts = k.split(".");
+    let obj = CONFIG;
+    for (let i = 0; i < parts.length - 1; i++) obj = obj[parts[i]];
+    obj[parts[parts.length-1]] = v;
+  });
+})();
+
+// — Canvas setup —
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const LW = 720, LH = 1280;
+canvas.width = LW; canvas.height = LH;
+function resizeCanvas() {
+  const s = Math.min(innerWidth / LW, innerHeight / LH);
+  canvas.style.width = (LW * s) + "px";
+  canvas.style.height = (LH * s) + "px";
+}
+resizeCanvas();
+window.addEventListener("resize", resizeCanvas);
+
+// — MRAID —
+const mraid = window.mraid || null;
+let audioUnlocked = false;
+
+// — Camera —
+const camera = { x: LW/2, y: LH/2, zoom: 1, targetZoom: 1, shakeUntil: 0 };
+
+function cameraUpdate(dt) {
+  const entities = [playerCastle, enemyCastle].filter(Boolean);
+  if (scene !== "play" || !entities.length) return;
+  let minX = Infinity, maxX = -Infinity;
+  for (const e of entities) { minX = Math.min(minX, e.x); maxX = Math.max(maxX, e.x); }
+  const bw = (maxX - minX) + CONFIG.camera.zoomMin * 400;
+  camera.targetZoom = Math.min(LW / Math.max(bw, 1), CONFIG.camera.zoomMax);
+  camera.targetZoom = Math.max(camera.targetZoom, CONFIG.camera.zoomMin);
+  const tx = (minX + maxX) / 2, ty = LH * 0.42;
+  camera.zoom += (camera.targetZoom - camera.zoom) * CONFIG.camera.zoomSpeed;
+  camera.x += (tx - camera.x) * CONFIG.camera.panSpeed;
+  camera.y += (ty - camera.y) * CONFIG.camera.panSpeed;
+}
+
+function cameraShake() { camera.shakeUntil = performance.now() + CONFIG.camera.shakeDuration; }
+
+// — Particles —
+const particles = [];
+function spawnParticles(x, y, count, colors) {
+  const n = Math.round(count * CONFIG.cosmetic.explosionScale);
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const sp = 80 + Math.random() * 220;
+    particles.push({
+      x, y,
+      vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 60,
+      r: 4 + Math.random() * 8,
+      life: 1, decay: 0.6 + Math.random() * 0.8,
+      color: colors[Math.floor(Math.random() * colors.length)],
+    });
+  }
+}
+
+function updateParticles(dt) {
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx * dt; p.y += p.vy * dt;
+    p.vy += 400 * dt;
+    p.life -= p.decay * dt;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+}
+
+function drawParticles() {
+  for (const p of particles) {
+    ctx.globalAlpha = Math.max(0, p.life);
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r * p.life, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+// — Castle definition —
+const FLOOR_COUNT = 3;
+const CASTLE_W = 180, CASTLE_H = 220;
+const FLOOR_H = 58;
+const TREAD_H = 30;
+
+function makeCastle(isPlayer) {
+  return {
+    isPlayer,
+    x: isPlayer ? 120 : LW - 120,
+    y: LH * 0.52,
+    hp: isPlayer ? CONFIG.player.castleHp : CONFIG.enemy.castleHp,
+    maxHp: isPlayer ? CONFIG.player.castleHp : CONFIG.enemy.castleHp,
+    vx: isPlayer ? CONFIG.castle.speedPxPerS : -CONFIG.castle.speedPxPerS,
+    floors: Array(FLOOR_COUNT).fill(null),
+    treadAnim: 0,
+    fireTimer: isPlayer ? 0 : CONFIG.enemy.fireIntervalMs * 0.5,
+    chunks: [],
+  };
+}
+
+let playerCastle, enemyCastle, projectiles, gameTime, scene, result;
+let dragState = null;
+let bootAlpha = 0, endAlpha = 0;
+let tapHintAlpha = 1, tapHintTimer = 0;
+let tripleTimer = 0, tripleCount = 0;
+
+// — Unit types —
+const UNIT_TYPES = [
+  { key: "skeleton_gunner", label: "Skeleton", color: "#c8d8ff", bgColor: "#3355aa" },
+  { key: "red_bomber",      label: "Bomber",   color: "#ffcccc", bgColor: "#aa2222" },
+];
+
+function initPlay() {
+  playerCastle = makeCastle(true);
+  enemyCastle  = makeCastle(false);
+  projectiles  = [];
+  particles.length = 0;
+  gameTime  = 0;
+  dragState = null;
+  camera.x = LW / 2; camera.y = LH * 0.42; camera.zoom = 1; camera.targetZoom = 1;
+  // Pre-spawn one unit on floor 1 for each castle
+  playerCastle.floors[1] = { type: UNIT_TYPES[0], hp: 100, maxHp: 100, animT: 0 };
+  enemyCastle.floors[1]  = { type: UNIT_TYPES[1], hp: 100, maxHp: 100, animT: 0 };
+}
+
+// — Projectile arc math —
+function arcPos(proj, t) {
+  const f = t / proj.duration;
+  const x = proj.x0 + (proj.x1 - proj.x0) * f;
+  const arc = CONFIG.projectile.arcHeightPx * 4 * f * (1 - f);
+  const y = proj.y0 + (proj.y1 - proj.y0) * f - arc;
+  return { x, y };
+}
+
+function fireProjectile(fromCastle, toCastle, isPlayer) {
+  const fx = fromCastle.isPlayer ? fromCastle.x + CASTLE_W * 0.45 : fromCastle.x - CASTLE_W * 0.45;
+  const fy = fromCastle.y - CASTLE_H * 0.3;
+  const tx = toCastle.isPlayer   ? toCastle.x  + CASTLE_W * 0.1  : toCastle.x  - CASTLE_W * 0.1;
+  const ty = toCastle.y - CASTLE_H * 0.15;
+  projectiles.push({ x0: fx, y0: fy, x1: tx, y1: ty, t: 0, duration: CONFIG.projectile.flightTimeMs / 1000, isPlayer });
+}
+
+// — Floor world position —
+function floorPos(castle, floorIdx) {
+  const dir = castle.isPlayer ? 1 : -1;
+  const baseX = castle.x + dir * (CASTLE_W * 0.05);
+  const baseY = castle.y - TREAD_H - FLOOR_H * (floorIdx + 0.5);
+  return { x: baseX, y: baseY };
+}
+
+// — Canvas to logical coords —
+function canvasToLogical(cx, cy) {
+  const rect = canvas.getBoundingClientRect();
+  const sx = LW / parseFloat(canvas.style.width);
+  const sy = LH / parseFloat(canvas.style.height);
+  return { x: (cx - rect.left) * sx, y: (cy - rect.top) * sy };
+}
+
+// — Input —
+const UI_BAR_H = 110;
+const UI_BTN_W = 100, UI_BTN_H = 80;
+
+function getUnitIconRect(i) {
+  const gap = 20, total = UNIT_TYPES.length * UI_BTN_W + (UNIT_TYPES.length - 1) * gap;
+  const startX = (LW - total) / 2;
+  return { x: startX + i * (UI_BTN_W + gap), y: LH - UI_BAR_H + 15, w: UI_BTN_W, h: UI_BTN_H };
+}
+
+function hitTestUnitIcon(lx, ly) {
+  for (let i = 0; i < UNIT_TYPES.length; i++) {
+    const r = getUnitIconRect(i);
+    if (lx >= r.x && lx <= r.x + r.w && ly >= r.y && ly <= r.y + r.h) return i;
+  }
+  return -1;
+}
+
+function spawnUnit(typeIdx) {
+  const t = UNIT_TYPES[typeIdx];
+  for (let f = 0; f < FLOOR_COUNT; f++) {
+    if (!playerCastle.floors[f]) {
+      playerCastle.floors[f] = { type: t, hp: 100, maxHp: 100, animT: 0 };
+      spawnParticles(playerCastle.x, playerCastle.y - TREAD_H - FLOOR_H * (f + 0.5), 6, [t.color, "#fff"]);
+      return true;
+    }
+  }
+  return false;
+}
+
+function hitTestFloor(lx, ly, castle) {
+  for (let f = 0; f < FLOOR_COUNT; f++) {
+    if (!castle.floors[f]) continue;
+    const pos = floorPos(castle, f);
+    const hw = 40, hh = 24;
+    if (Math.abs(lx - pos.x) < hw && Math.abs(ly - pos.y) < hh) return f;
+  }
+  return -1;
+}
+
+canvas.addEventListener("pointerdown", e => {
+  e.preventDefault();
+  if (!audioUnlocked) { audioUnlocked = true; }
+  const { x: lx, y: ly } = canvasToLogical(e.clientX, e.clientY);
+
+  // Triple-tap dev panel
+  tripleCount++;
+  clearTimeout(tripleTimer);
+  tripleTimer = setTimeout(() => tripleCount = 0, 600);
+  if (tripleCount >= 3 && lx < 120 && ly < 120) { tripleCount = 0; toggleDevPanel(); return; }
+
+  if (scene === "boot") { scene = "play"; initPlay(); return; }
+  if (scene === "endcard") { openStore(); return; }
+  if (scene !== "play") return;
+
+  // Tap unit icon
+  const iconIdx = hitTestUnitIcon(lx, ly);
+  if (iconIdx >= 0) { spawnUnit(iconIdx); return; }
+
+  // Start drag from unit on player castle
+  const floorIdx = hitTestFloor(lx, ly, playerCastle);
+  if (floorIdx >= 0 && playerCastle.floors[floorIdx]) {
+    const pos = floorPos(playerCastle, floorIdx);
+    dragState = { floorIdx, startX: pos.x, startY: pos.y, currentX: lx, currentY: ly };
+  }
+});
+
+canvas.addEventListener("pointermove", e => {
+  if (!dragState) return;
+  const { x: lx, y: ly } = canvasToLogical(e.clientX, e.clientY);
+  dragState.currentX = lx; dragState.currentY = ly;
+});
+
+canvas.addEventListener("pointerup", e => {
+  if (!dragState || scene !== "play") { dragState = null; return; }
+  const { x: lx, y: ly } = canvasToLogical(e.clientX, e.clientY);
+  const dx = dragState.startX - lx, dy = dragState.startY - ly;
+  if (Math.sqrt(dx*dx + dy*dy) > 20) {
+    fireProjectile(playerCastle, enemyCastle, true);
+  }
+  dragState = null;
+});
+
+canvas.addEventListener("pointercancel", () => { dragState = null; });
+
+// — Hit detection —
+function damagecastle(castle, dmg, hitX, hitY) {
+  castle.hp = Math.max(0, castle.hp - dmg);
+  cameraShake();
+  spawnParticles(hitX, hitY, CONFIG.destruction.chunkCount,
+    castle.isPlayer ? ["#8ab", "#5d8", "#ccc"] : ["#c55", "#e88", "#ccc"]);
+  castle.chunks.push({ x: hitX, y: hitY, vx: (Math.random()-0.5)*120, vy: -80-Math.random()*80,
+    r: 8+Math.random()*10, life: 1, color: "#9aa" });
+}
+
+// — Update —
+function update(dt) {
+  if (scene !== "play") return;
+  gameTime += dt;
+
+  // Move castles — stop when they reach combat range
+  const minGap = CASTLE_W * 1.15;
+  const gap = enemyCastle.x - playerCastle.x;
+  if (gap > minGap) {
+    playerCastle.x += playerCastle.vx * dt;
+    enemyCastle.x  += enemyCastle.vx  * dt;
+  }
+  playerCastle.treadAnim += dt * 3;
+  enemyCastle.treadAnim  += dt * 3;
+
+  // Enemy auto-fire
+  enemyCastle.fireTimer += dt * 1000;
+  if (enemyCastle.fireTimer >= CONFIG.enemy.fireIntervalMs) {
+    enemyCastle.fireTimer = 0;
+    fireProjectile(enemyCastle, playerCastle, false);
+  }
+
+  // Demo auto-fire from player to show combat loop (fires once at t=2s, t=6s, t=10s)
+  const demoShots = [2, 6, 10];
+  for (const t of demoShots) {
+    if (gameTime >= t && gameTime < t + dt + 0.05 && !playerCastle._demoFired) {
+      playerCastle._demoFired = playerCastle._demoFired || {};
+      if (!playerCastle._demoFired[t]) {
+        playerCastle._demoFired[t] = true;
+        fireProjectile(playerCastle, enemyCastle, true);
+      }
+    }
+  }
+
+  // Update projectiles
+  for (let i = projectiles.length - 1; i >= 0; i--) {
+    const pr = projectiles[i];
+    pr.t += dt;
+    if (pr.t >= pr.duration) {
+      const target = pr.isPlayer ? enemyCastle : playerCastle;
+      const dmg = pr.isPlayer ? CONFIG.player.damage : CONFIG.enemy.damage;
+      damagecastle(target, dmg, pr.x1, pr.y1);
+      projectiles.splice(i, 1);
+    }
+  }
+
+  // Chunks
+  for (const c of [...playerCastle.chunks, ...enemyCastle.chunks]) {
+    c.x += c.vx * dt; c.y += c.vy * dt; c.vy += 600 * dt; c.life -= dt;
+  }
+  playerCastle.chunks = playerCastle.chunks.filter(c => c.life > 0);
+  enemyCastle.chunks  = enemyCastle.chunks.filter(c => c.life > 0);
+
+  updateParticles(dt);
+  cameraUpdate(dt);
+
+  // Win / Lose
+  if (playerCastle.hp <= 0) { result = "lose"; scene = "endcard"; endAlpha = 0; }
+  if (enemyCastle.hp <=  0) { result = "win";  scene = "endcard"; endAlpha = 0; }
+  // 30s inactivity → endcard
+  if (gameTime > 30) { result = "lose"; scene = "endcard"; endAlpha = 0; }
+}
+
+// — Draw helpers —
+function drawUnitChar(ctx, key, x, y) {
+  // Hand-drawn cartoon fallback for each unit type
+  if (key === "skeleton_gunner") {
+    // Skull head
+    ctx.fillStyle = "#e8e8e8"; ctx.beginPath(); ctx.arc(x, y - 14, 12, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = "#333";
+    ctx.beginPath(); ctx.arc(x-4, y-16, 3, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x+4, y-16, 3, 0, Math.PI*2); ctx.fill();
+    // Body
+    ctx.fillStyle = "#c8c8c8"; ctx.fillRect(x-8, y-2, 16, 18);
+    // Launcher
+    ctx.fillStyle = "#4488ff"; ctx.fillRect(x+6, y+2, 14, 6);
+  } else if (key === "red_bomber") {
+    // Round red body
+    ctx.fillStyle = "#dd3333"; ctx.beginPath(); ctx.arc(x, y - 10, 14, 0, Math.PI*2); ctx.fill();
+    // Single eye
+    ctx.fillStyle = "#ffff00"; ctx.beginPath(); ctx.arc(x, y - 12, 5, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = "#000"; ctx.beginPath(); ctx.arc(x+1, y-12, 2.5, 0, Math.PI*2); ctx.fill();
+    // Horns
+    ctx.fillStyle = "#aa1111";
+    ctx.beginPath(); ctx.moveTo(x-8, y-22); ctx.lineTo(x-4, y-30); ctx.lineTo(x, y-22); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(x+1, y-22); ctx.lineTo(x+5, y-30); ctx.lineTo(x+9, y-22); ctx.fill();
+    // Legs
+    ctx.fillStyle = "#bb2222"; ctx.fillRect(x-10, y+4, 8, 10); ctx.fillRect(x+2, y+4, 8, 10);
+  } else {
+    ctx.fillStyle = "#888"; ctx.fillRect(x-14, y-20, 28, 36);
+    ctx.fillStyle = "#fff"; ctx.font = "9px sans-serif"; ctx.textAlign = "center";
+    ctx.fillText(key.slice(0,6), x, y+2);
+  }
+}
+
+function drawCastle(castle) {
+  const x = castle.x, y = castle.y;
+  const dir = castle.isPlayer ? 1 : -1;
+  const hp = castle.hp / castle.maxHp;
+  const tint = castle.isPlayer ? "#4488cc" : "#cc4444";
+
+  // Treads
+  ctx.fillStyle = "#333";
+  ctx.fillRect(x - CASTLE_W/2, y - TREAD_H, CASTLE_W, TREAD_H);
+  // Tread segments
+  ctx.strokeStyle = "#555"; ctx.lineWidth = 2;
+  const segW = 22;
+  const offset = (castle.treadAnim * 22) % segW;
+  for (let sx = x - CASTLE_W/2 - offset; sx < x + CASTLE_W/2 + segW; sx += segW) {
+    ctx.beginPath(); ctx.moveTo(sx, y - TREAD_H); ctx.lineTo(sx, y); ctx.stroke();
+  }
+  // Wheels
+  for (let wx = x - CASTLE_W/2 + 18; wx < x + CASTLE_W/2 - 10; wx += 36) {
+    ctx.fillStyle = "#444"; ctx.beginPath(); ctx.arc(wx, y - 10, 12, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = "#222"; ctx.beginPath(); ctx.arc(wx, y - 10, 6, 0, Math.PI*2); ctx.fill();
+  }
+
+  // Body - draw floors
+  const bodyY = y - TREAD_H - FLOOR_H * FLOOR_COUNT;
+  ctx.fillStyle = hp > 0.5 ? "#778899" : hp > 0.25 ? "#8a6040" : "#6a4030";
+  ctx.fillRect(x - CASTLE_W/2, bodyY, CASTLE_W, FLOOR_H * FLOOR_COUNT);
+
+  // Floor dividers
+  ctx.strokeStyle = tint + "88"; ctx.lineWidth = 2;
+  for (let f = 1; f < FLOOR_COUNT; f++) {
+    const fy = y - TREAD_H - FLOOR_H * f;
+    ctx.beginPath(); ctx.moveTo(x - CASTLE_W/2, fy); ctx.lineTo(x + CASTLE_W/2, fy); ctx.stroke();
+  }
+
+  // Castle outline
+  ctx.strokeStyle = tint; ctx.lineWidth = 3;
+  ctx.strokeRect(x - CASTLE_W/2, bodyY, CASTLE_W, FLOOR_H * FLOOR_COUNT + TREAD_H);
+
+  // Battlements on top
+  ctx.fillStyle = tint;
+  for (let bx = x - CASTLE_W/2; bx < x + CASTLE_W/2 - 10; bx += 24) {
+    ctx.fillRect(bx, bodyY - 16, 16, 16);
+  }
+
+  // HP crack overlays
+  if (hp < 0.7) {
+    ctx.strokeStyle = "#00000055"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(x - 20, bodyY + 10); ctx.lineTo(x + 10, bodyY + 50); ctx.stroke();
+  }
+  if (hp < 0.4) {
+    ctx.strokeStyle = "#00000077"; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(x + 30, bodyY + 20); ctx.lineTo(x + 15, bodyY + 70); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x - CASTLE_W/2 + 10, bodyY + 40); ctx.lineTo(x - CASTLE_W/2 + 30, bodyY + 90); ctx.stroke();
+  }
+
+  // Draw units on floors
+  for (let f = 0; f < FLOOR_COUNT; f++) {
+    const unit = castle.floors[f];
+    if (!unit) continue;
+    const pos = floorPos(castle, f);
+    const img = ASSETS[unit.type.key];
+    const uw = 36, uh = 48;
+    if (img && img.complete && img.naturalWidth > 0 && !PLACEHOLDER_KEYS.has(unit.type.key)) {
+      ctx.save();
+      if (!castle.isPlayer) { ctx.translate(pos.x * 2, 0); ctx.scale(-1, 1); }
+      ctx.drawImage(img, pos.x - uw/2, pos.y - uh/2, uw, uh);
+      ctx.restore();
+    } else {
+      drawUnitChar(ctx, unit.type.key, pos.x, pos.y);
+    }
+  }
+
+  // Castle sprite overlay if available
+  const imgKey = castle.isPlayer ? "player_mobile_castle" : "enemy_mobile_castle";
+  const castleImg = ASSETS[imgKey];
+  if (castleImg && castleImg.complete && castleImg.naturalWidth > 0) {
+    ctx.globalAlpha = 0.55;
+    ctx.drawImage(castleImg, x - CASTLE_W/2, bodyY, CASTLE_W, FLOOR_H * FLOOR_COUNT + TREAD_H);
+    ctx.globalAlpha = 1;
+  }
+
+  // Debris chunks
+  for (const c of castle.chunks) {
+    ctx.globalAlpha = Math.max(0, c.life);
+    ctx.fillStyle = c.color;
+    ctx.fillRect(c.x - c.r/2, c.y - c.r/2, c.r, c.r);
+    ctx.globalAlpha = 1;
+  }
+}
+
+function drawProjectile(pr) {
+  const pos = arcPos(pr, pr.t);
+  const img = ASSETS["rocket_projectile"];
+  ctx.save();
+  const nextT = Math.min(pr.t + 0.05, pr.duration);
+  const nextPos = arcPos(pr, nextT);
+  const angle = Math.atan2(nextPos.y - pos.y, nextPos.x - pos.x);
+  ctx.translate(pos.x, pos.y);
+  ctx.rotate(angle);
+  if (img && img.complete && img.naturalWidth > 0) {
+    ctx.drawImage(img, -14, -7, 28, 14);
+  } else {
+    ctx.fillStyle = pr.isPlayer ? "#88ccff" : "#ff6644";
+    ctx.beginPath(); ctx.ellipse(0, 0, 12, 6, 0, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = "#ff8800";
+    ctx.beginPath(); ctx.arc(-10, 0, 5, 0, Math.PI*2); ctx.fill();
+  }
+  ctx.restore();
+
+  // Smoke trail
+  ctx.globalAlpha = 0.3;
+  ctx.fillStyle = "#aaa";
+  ctx.beginPath(); ctx.arc(pos.x, pos.y, 4, 0, Math.PI*2); ctx.fill();
+  ctx.globalAlpha = 1;
+}
+
+function drawAimLine() {
+  if (!dragState) return;
+  const dx = dragState.startX - dragState.currentX;
+  const dy = dragState.startY - dragState.currentY;
+  const tx = dragState.startX + dx * CONFIG.input.dragSensitivity * 2.5;
+  const ty = dragState.startY + dy * CONFIG.input.dragSensitivity * 2.5;
+
+  ctx.setLineDash([8, 8]);
+  ctx.strokeStyle = "rgba(255,255,255,0.7)";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  const steps = 20;
+  for (let i = 0; i <= steps; i++) {
+    const f = i / steps;
+    const px = dragState.startX + (tx - dragState.startX) * f;
+    const arc = CONFIG.projectile.arcHeightPx * 4 * f * (1 - f);
+    const py = dragState.startY + (ty - dragState.startY) * f - arc;
+    i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+  }
+  ctx.stroke();
+  ctx.setLineDash([]);
+}
+
+function drawHpBar(label, hp, maxHp, x, y, w, h, color) {
+  ctx.fillStyle = "#111"; ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = color; ctx.fillRect(x + 2, y + 2, (w - 4) * Math.max(0, hp / maxHp), h - 4);
+  ctx.strokeStyle = "#444"; ctx.lineWidth = 1; ctx.strokeRect(x, y, w, h);
+  ctx.fillStyle = "#fff"; ctx.font = "bold 16px sans-serif"; ctx.textAlign = "center";
+  ctx.fillText(label + " " + Math.ceil(hp / maxHp * 100) + "%", x + w/2, y + h - 4);
+}
+
+function drawBackground() {
+  const bgImg = ASSETS["background"];
+  if (bgImg && bgImg.complete && bgImg.naturalWidth > 0) {
+    ctx.drawImage(bgImg, 0, 0, LW, LH);
+  } else {
+    // Sky gradient
+    const sky = ctx.createLinearGradient(0, 0, 0, LH * 0.6);
+    sky.addColorStop(0, "#6ab0f0"); sky.addColorStop(1, "#c8e8ff");
+    ctx.fillStyle = sky; ctx.fillRect(0, 0, LW, LH * 0.6);
+    // Ground
+    ctx.fillStyle = "#4a7a30"; ctx.fillRect(0, LH * 0.6, LW, LH * 0.4);
+    ctx.fillStyle = "#3a6020"; ctx.fillRect(0, LH * 0.6, LW, 20);
+    // Clouds
+    ctx.fillStyle = "rgba(255,255,255,0.7)";
+    [[100, 120, 70, 30],[400, 80, 90, 35],[600, 140, 60, 25]].forEach(([cx,cy,rw,rh]) => {
+      ctx.beginPath(); ctx.ellipse(cx, cy, rw, rh, 0, 0, Math.PI*2); ctx.fill();
+    });
+  }
+}
+
+function drawUI() {
+  // HP bars
+  drawHpBar("Castle", playerCastle.hp, playerCastle.maxHp, 20, 20, 330, 36, "#44aaff");
+  drawHpBar("Enemy",  enemyCastle.hp,  enemyCastle.maxHp,  LW-350, 20, 330, 36, "#ff4444");
+
+  // Unit spawn bar
+  ctx.fillStyle = "rgba(0,0,0,0.55)";
+  ctx.fillRect(0, LH - UI_BAR_H, LW, UI_BAR_H);
+
+  for (let i = 0; i < UNIT_TYPES.length; i++) {
+    const t = UNIT_TYPES[i];
+    const r = getUnitIconRect(i);
+    ctx.fillStyle = t.bgColor;
+    ctx.beginPath(); ctx.roundRect(r.x, r.y, r.w, r.h, 10); ctx.fill();
+    ctx.strokeStyle = "#fff8"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.roundRect(r.x, r.y, r.w, r.h, 10); ctx.stroke();
+
+    const img = ASSETS[t.key];
+    if (img && img.complete && img.naturalWidth > 0 && !PLACEHOLDER_KEYS.has(t.key)) {
+      ctx.drawImage(img, r.x + 10, r.y + 6, r.w - 20, r.h - 28);
+    } else {
+      drawUnitChar(ctx, t.key, r.x + r.w/2, r.y + r.h/2 - 8);
+    }
+    ctx.fillStyle = "#fff"; ctx.font = "11px sans-serif"; ctx.textAlign = "center";
+    ctx.fillText("Tap to spawn", r.x + r.w/2, r.y + r.h - 8);
+  }
+
+  // Tap hint (boot/early play)
+  if (tapHintAlpha > 0 && gameTime < 8) {
+    ctx.globalAlpha = tapHintAlpha * Math.abs(Math.sin(tapHintTimer));
+    ctx.fillStyle = "#fff";
+    ctx.font = "bold 22px sans-serif"; ctx.textAlign = "center";
+    ctx.fillText("👇 Drag unit to aim & fire!", LW/2, LH - UI_BAR_H - 20);
+    ctx.globalAlpha = 1;
+  }
+}
+
+// — Scenes —
+function drawBoot(dt) {
+  bootAlpha = Math.min(1, bootAlpha + dt * 1.5);
+  ctx.fillStyle = "#1a2a4a";
+  ctx.fillRect(0, 0, LW, LH);
+
+  ctx.globalAlpha = bootAlpha;
+  ctx.fillStyle = "#fff";
+  ctx.font = "bold 64px sans-serif"; ctx.textAlign = "center";
+  ctx.fillText("CASTLE", LW/2, LH/2 - 60);
+  ctx.fillText("CLASHERS", LW/2, LH/2);
+  ctx.font = "24px sans-serif";
+  ctx.fillStyle = "#aef";
+  ctx.fillText("Tap to play!", LW/2, LH/2 + 80);
+
+  // Animated tap hand
+  const bounce = Math.sin(performance.now() / 400) * 12;
+  ctx.font = "48px sans-serif"; ctx.fillText("👆", LW/2, LH/2 + 160 + bounce);
+  ctx.globalAlpha = 1;
+}
+
+function drawPlay(dt) {
+  tapHintTimer += dt * 3;
+  if (gameTime > 5) tapHintAlpha = Math.max(0, tapHintAlpha - dt * 0.5);
+
+  // World transform
+  const now = performance.now();
+  let shakeX = 0, shakeY = 0;
+  if (now < camera.shakeUntil) {
+    shakeX = (Math.random() - 0.5) * 2 * CONFIG.camera.shakeMagnitude;
+    shakeY = (Math.random() - 0.5) * 2 * CONFIG.camera.shakeMagnitude;
+  }
+
+  ctx.save();
+  ctx.translate(LW/2 + shakeX, LH/2 + shakeY);
+  ctx.scale(camera.zoom, camera.zoom);
+  ctx.translate(-camera.x, -camera.y);
+
+  drawBackground();
+  drawCastle(playerCastle);
+  drawCastle(enemyCastle);
+  for (const pr of projectiles) drawProjectile(pr);
+  drawAimLine();
+  drawParticles();
+
+  ctx.restore();
+  drawUI();
+}
+
+function drawEndcard(dt) {
+  endAlpha = Math.min(1, endAlpha + dt * 1.2);
+  // Dim world behind
+  drawBackground();
+
+  ctx.fillStyle = "rgba(0,0,0,0.65)";
+  ctx.fillRect(0, 0, LW, LH);
+
+  ctx.globalAlpha = endAlpha;
+  ctx.fillStyle = result === "win" ? "#ffe066" : "#ff4444";
+  ctx.font = "bold 72px sans-serif"; ctx.textAlign = "center";
+  ctx.fillText(result === "win" ? "VICTORY!" : "BATTLE FAILED", LW/2, LH/2 - 80);
+
+  ctx.fillStyle = "#fff";
+  ctx.font = "26px sans-serif";
+  ctx.fillText(result === "win" ? "You destroyed the enemy!" : "Your castle was destroyed!", LW/2, LH/2 - 20);
+
+  // Play Now button
+  const bw = 300, bh = 80, bx = (LW - bw) / 2, by = LH/2 + 40;
+  ctx.fillStyle = "#ff8800";
+  ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 16); ctx.fill();
+  ctx.fillStyle = "#fff"; ctx.font = "bold 34px sans-serif"; ctx.textAlign = "center";
+  ctx.fillText("PLAY NOW", LW/2, by + 52);
+  ctx.globalAlpha = 1;
+}
+
+function openStore() {
+  if (mraid) try { mraid.open(STORE_URL); return; } catch(e) {}
+  window.open(STORE_URL, "_blank");
+}
+
+// — Dev panel —
+let devPanelBuilt = false;
+function toggleDevPanel() {
+  const panel = document.getElementById("dev-panel");
+  if (panel.style.display === "block") { panel.style.display = "none"; return; }
+  if (!devPanelBuilt) buildDevPanel();
+  panel.style.display = "block";
+}
+
+function buildDevPanel() {
+  devPanelBuilt = true;
+  const panel = document.getElementById("dev-panel");
+  const roles = ["pacing", "feel", "difficulty", "cosmetic"];
+  let html = '<h3>⚙ Dev Panel</h3>';
+  for (const role of roles) {
+    const entries = Object.entries(TUNABLES_META).filter(([,m]) => m.role === role);
+    if (!entries.length) continue;
+    html += `<div class="group"><h3>${role}</h3>`;
+    for (const [key, meta] of entries) {
+      const parts = key.split(".");
+      let cur = CONFIG; for (let i = 0; i < parts.length-1; i++) cur = cur[parts[i]];
+      const val = cur[parts[parts.length-1]];
+      html += `<label>${key}: <span id="lbl_${key.replace(/\./g,'_')}">${val}</span></label>
+        <input type="range" min="${meta.min}" max="${meta.max}" step="${meta.step}" value="${val}"
+          oninput="(function(v){
+            const p='${key}'.split('.');
+            let o=CONFIG; for(let i=0;i<p.length-1;i++) o=o[p[i]];
+            o[p[p.length-1]]=parseFloat(v);
+            document.getElementById('lbl_${key.replace(/\./g,'_')}').textContent=v;
+          })(this.value)">`;
+    }
+    html += '</div>';
+  }
+  html += `<div class="ai-section"><h4>⚡ AI Variant</h4>
+    <input class="ai-input" id="ai-brief" placeholder="e.g. rage mode, cozy, 8-second dash">
+    <button class="ai-btn" id="ai-gen-btn" onclick="generateVariant()">Generate</button>
+  </div>`;
+  panel.innerHTML = html;
+}
+
+function generateVariant() {
+  const btn = document.getElementById("ai-gen-btn");
+  const brief = document.getElementById("ai-brief").value;
+  btn.disabled = true; btn.textContent = "Generating…";
+  fetch("http://127.0.0.1:7744/variant", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ tunables: TUNABLES_META, brief }),
+  })
+  .then(r => r.json())
+  .then(({ name, summary, overrides }) => {
+    for (const [k, v] of Object.entries(overrides)) {
+      if (!(k in TUNABLES_META)) continue;
+      const m = TUNABLES_META[k];
+      const val = Math.max(m.min, Math.min(m.max, v));
+      const parts = k.split("."); let o = CONFIG;
+      for (let i = 0; i < parts.length-1; i++) o = o[parts[i]];
+      o[parts[parts.length-1]] = val;
+    }
+    showToast(`✓ ${name} — ${summary}`);
+    if (scene === "play") initPlay();
+  })
+  .catch(() => showToast("Start variant server: python scripts/variant_server.py"))
+  .finally(() => { btn.disabled = false; btn.textContent = "Generate"; });
+}
+
+function showToast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg; t.style.opacity = "1";
+  setTimeout(() => t.style.opacity = "0", 3000);
+}
+
+if (new URLSearchParams(location.search).get("dev") === "1") {
+  setTimeout(toggleDevPanel, 100);
+}
+
+// — Main loop —
+const STEP_MS = 1000 / 60;
+let acc = 0, last = performance.now();
+
+function frame(now) {
+  const raw = Math.min(now - last, 100);
+  last = now;
+  acc += raw;
+  while (acc >= STEP_MS) {
+    update(STEP_MS / 1000);
+    acc -= STEP_MS;
+  }
+  const alpha = acc / STEP_MS;
+
+  ctx.clearRect(0, 0, LW, LH);
+  const dt = raw / 1000;
+
+  if (scene === "boot") drawBoot(dt);
+  else if (scene === "play") drawPlay(dt);
+  else if (scene === "endcard") drawEndcard(dt);
+
+  requestAnimationFrame(frame);
+}
+
+scene = "boot"; bootAlpha = 0;
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

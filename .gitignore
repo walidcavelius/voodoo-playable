@@ -12,7 +12,6 @@ venv/
 
 # Pipeline outputs
 cache/
-out/
 *.mp4
 *.webm
 *.mov

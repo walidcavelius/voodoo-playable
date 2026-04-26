@@ -107,6 +107,8 @@ def _build_assets_injection(asset_manifest: dict, audio_manifest: dict) -> str:
     assets: dict[str, str] = {}
     for name, e in asset_manifest.get("entities", {}).items():
         assets[name] = f"data:image/png;base64,{e['png_b64']}"
+        for i, ds in enumerate(e.get("damage_states", [])):
+            assets[f"{name}__damage_{i}"] = f"data:image/png;base64,{ds['png_b64']}"
     if "background" in asset_manifest:
         assets["background"] = f"data:image/png;base64,{asset_manifest['background']['png_b64']}"
 
@@ -165,9 +167,12 @@ def generate(
     skills = _read_skills()
     examples = _read_examples()
 
-    asset_keys = list(asset_manifest.get("entities", {}).keys())
+    asset_keys = {
+        name: {"damage_states": len(e.get("damage_states", []))}
+        for name, e in asset_manifest.get("entities", {}).items()
+    }
     if "background" in asset_manifest:
-        asset_keys.append("background")
+        asset_keys["background"] = {"damage_states": 0}
     sound_keys = [c["name"] for c in audio_manifest.get("clips", [])]
 
     static_block = "## SKILLS\n\n" + skills + "\n\n## EXAMPLES\n\n" + examples

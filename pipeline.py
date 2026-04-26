@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -13,7 +14,7 @@ import anthropic
 import click
 from dotenv import load_dotenv
 
-from stages import assets, audio, codegen, ingest, semantic, technical, verify
+from stages import assets, audio, codegen, codegen_agent, ingest, semantic, technical, verify
 
 load_dotenv()
 
@@ -60,9 +61,11 @@ def cli():
               help="Output HTML path (default: out/playable.html)")
 @click.option("--no-cache", is_flag=True, help="Ignore cached stage outputs.")
 @click.option("--skip-verify", is_flag=True, help="Skip the verify loop.")
-def run(video: Path, out_path: Path | None, no_cache: bool, skip_verify: bool) -> None:
+@click.option("--agent", is_flag=True, help="Use agentic multi-turn codegen instead of one-shot.")
+def run(video: Path, out_path: Path | None, no_cache: bool, skip_verify: bool, agent: bool) -> None:
     """Run the full pipeline on a local video file."""
-    out_path = out_path or OUT_ROOT / "playable.html"
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    out_path = out_path or OUT_ROOT / f"playable_{timestamp}.html"
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     vhash = video_hash(video)
@@ -104,7 +107,8 @@ def run(video: Path, out_path: Path | None, no_cache: bool, skip_verify: bool) -
     click.echo(f"assets ready: {len(asset_manifest['entities'])} sprites, {len(audio_manifest['clips'])} sfx")
 
     # Stage 5: codegen
-    html = codegen.generate(
+    _codegen = codegen_agent if agent else codegen
+    html = _codegen.generate(
         semantic_spec=semantic_spec,
         technical_spec=technical_spec,
         asset_manifest=asset_manifest,

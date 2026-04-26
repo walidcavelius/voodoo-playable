@@ -16,9 +16,14 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import json
+import os
 import re
 from pathlib import Path
 
+import anthropic
+from google import genai
+from google.genai import types
 from PIL import Image, ImageDraw, ImageFont
 from psd_tools import PSDImage
 
@@ -200,6 +205,219 @@ def _resolve_background(palette_text: str) -> tuple[Image.Image, str]:
     return _make_background_gradient(palette_text), "gradient"
 
 
+# --- AI asset matching ---
+
+GEMINI_MODEL = "gemini-2.5-flash"
+
+
+class GeminiAnalysis:
+    """Result of Gemini's visual analysis of the asset folder."""
+    def __init__(self, descriptions: dict[str, str], damage_groups: list[dict]):
+        # {filename: one-sentence visual description}
+        self.descriptions = descriptions
+        # [{subject: str, base: filename, damage_states: [filename, ...] ordered light→heavy}]
+        self.damage_groups = damage_groups
+
+
+def _analyze_assets_gemini(image_files: list[Path]) -> GeminiAnalysis:
+    """Single Gemini call: describe every file AND group damage state sequences visually.
+
+    Gemini sees the actual pixels so it can reliably order destruction stages
+    (light cracks → heavy damage → near-destroyed) without relying on filenames.
+    Returns descriptions for Claude to use in entity matching, plus pre-built
+    damage groups so Claude doesn't have to guess ordering from text alone.
+    """
+    key = os.environ.get("GEMINI_API_KEY")
+    if not key or not image_files:
+        return GeminiAnalysis({}, [])
+    client = genai.Client(api_key=key)
+    contents: list = []
+    loaded: list[Path] = []
+    for p in image_files:
+        try:
+            if p.suffix.lower() in (".psd", ".psb"):
+                img = PSDImage.open(str(p)).composite().convert("RGBA")
+            else:
+                img = Image.open(p).convert("RGBA")
+        except Exception:
+            continue
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        contents.append(f"File: {p.name}")
+        contents.append(types.Part.from_bytes(data=buf.getvalue(), mime_type="image/png"))
+        loaded.append(p)
+    if not contents:
+        return GeminiAnalysis({}, [])
+
+    contents.append(
+        "You are analyzing game sprite assets. For each image (identified by its 'File:' label) above:\n\n"
+        "1. Write a concise one-sentence visual description: subject, style, colors, and — critically — "
+        "note any visible damage such as cracks, scorch marks, missing sections, or structural destruction.\n\n"
+        "2. Group files that show the SAME subject at different destruction levels into damage sequences. "
+        "A damage sequence is a set of images of identical subject where each variant shows progressively "
+        "more physical damage. Order them from least damaged (base/healthy) to most destroyed. "
+        "Only group files you are visually certain are the same subject at different damage levels.\n\n"
+        "Reply as JSON with exactly this shape:\n"
+        "{\n"
+        '  "descriptions": {"filename.png": "one sentence description", ...},\n'
+        '  "damage_groups": [\n'
+        '    {"subject": "short subject label", "base": "healthy_file.png", '
+        '"damage_states": ["light_damage.png", "medium_damage.png", "heavy_damage.png"]}\n'
+        "  ]\n"
+        "}\n"
+        "damage_groups may be an empty array if no damage sequences are present. "
+        "A file can only appear in one group (either as base or in damage_states)."
+    )
+
+    response = client.models.generate_content(
+        model=GEMINI_MODEL,
+        contents=contents,
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+            temperature=0.2,
+        ),
+    )
+    try:
+        data = json.loads(response.text)
+        return GeminiAnalysis(
+            descriptions=data.get("descriptions", {}),
+            damage_groups=data.get("damage_groups", []),
+        )
+    except Exception:
+        return GeminiAnalysis({}, [])
+
+
+def _match_entities_claude(
+    entity_names: list[str],
+    analysis: "GeminiAnalysis",
+) -> dict[str, dict]:
+    """Ask Claude to assign entities to Gemini's pre-analysed asset groups.
+
+    Gemini already did the hard visual work: it described every file and grouped
+    damage sequences in the correct order. Claude's only job here is semantic
+    matching — which game entity name corresponds to which visual subject.
+
+    Returns {entity: {base: filename|null, damage_states: [filename, ...]}}
+    """
+    api_key = os.environ.get("ANTHROPIC_API_KEY")
+    if not api_key or not analysis.descriptions:
+        return {}
+    client = anthropic.Anthropic(base_url="https://api.anthropic.com", api_key=api_key)
+    tool_schema = {
+        "type": "object",
+        "properties": {
+            "matches": {
+                "type": "object",
+                "description": "Map of entity name to its asset assignment.",
+                "additionalProperties": {
+                    "type": "object",
+                    "properties": {
+                        "base": {
+                            "type": ["string", "null"],
+                            "description": "Filename of the base (undamaged) sprite, or null if no good match.",
+                        },
+                        "damage_states": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": (
+                                "Ordered damage state filenames (light → heavy) taken directly from "
+                                "Gemini's damage_groups. Copy the exact order Gemini provided — do not reorder."
+                            ),
+                        },
+                    },
+                    "required": ["base", "damage_states"],
+                },
+            }
+        },
+        "required": ["matches"],
+    }
+
+    asset_list = "\n".join(f"- {name}: {desc}" for name, desc in analysis.descriptions.items())
+    entities_list = "\n".join(f"- {e}" for e in entity_names)
+
+    if analysis.damage_groups:
+        groups_text = json.dumps(analysis.damage_groups, indent=2)
+        damage_section = (
+            f"\n\nGemini has already identified these damage sequences by visual inspection "
+            f"(ordered light → heavy damage):\n```json\n{groups_text}\n```\n"
+            "When an entity matches a damage group's subject, use that group's `base` as the base file "
+            "and copy its `damage_states` list exactly as-is — do not reorder or guess."
+        )
+    else:
+        damage_section = "\n\nNo damage sequences were detected in the assets."
+
+    prompt = (
+        f"You are matching game entity names to sprite assets.\n\n"
+        f"Available assets (filename: visual description):\n{asset_list}"
+        f"{damage_section}\n\n"
+        f"Game entities to match:\n{entities_list}\n\n"
+        "For each entity, pick the best matching base sprite. "
+        "If the entity matches a damage group, attach its damage_states from that group. "
+        "Use null base if no asset is a reasonable match. Each file may only be used once."
+    )
+    response = client.messages.create(
+        model="claude-haiku-4-5-20251001",
+        max_tokens=1024,
+        tools=[{"name": "emit_matches", "description": "Emit entity-to-asset matches", "input_schema": tool_schema}],
+        tool_choice={"type": "tool", "name": "emit_matches"},
+        messages=[{"role": "user", "content": prompt}],
+    )
+    tool_uses = [b for b in response.content if b.type == "tool_use"]
+    if not tool_uses:
+        return {}
+    return tool_uses[0].input.get("matches", {})
+
+
+class _AIMatch:
+    def __init__(self, base: Path | None, damage_states: list[Path]):
+        self.base = base
+        self.damage_states = damage_states
+
+
+def _ai_resolve_assets(asset_map: dict) -> dict[str, _AIMatch]:
+    """Run Gemini vision + Claude matching. Returns {entity_name: _AIMatch}."""
+    if not ASSETS_DIR.exists():
+        return {}
+    image_files = [
+        p for p in ASSETS_DIR.rglob("*")
+        if p.is_file() and p.suffix.lower() in EXTENSIONS
+    ]
+    if not image_files:
+        return {}
+    entities = [
+        name for name, slot in asset_map.items()
+        if slot.get("role") != "background"
+    ]
+    if not entities:
+        return {}
+    print(f"  ai-assets: analysing {len(image_files)} files via Gemini (descriptions + damage groups)…")
+    analysis = _analyze_assets_gemini(image_files)
+    if not analysis.descriptions:
+        return {}
+    print(f"  ai-assets: Gemini descriptions:\n{json.dumps(analysis.descriptions, indent=2)}")
+    print(f"  ai-assets: Gemini damage groups:\n{json.dumps(analysis.damage_groups, indent=2)}")
+    print(f"  ai-assets: matching {len(entities)} entities via Claude…")
+    name_to_path = {p.name: p for p in image_files}
+    raw_matches = _match_entities_claude(entities, analysis)
+    print(f"  ai-assets: Claude matches:\n{json.dumps(raw_matches, indent=2)}")
+    used: set[str] = set()
+    result: dict[str, _AIMatch] = {}
+    for entity in entities:
+        entry = raw_matches.get(entity, {})
+        base_name = entry.get("base") if isinstance(entry, dict) else entry
+        damage_names = entry.get("damage_states", []) if isinstance(entry, dict) else []
+        base_path = name_to_path[base_name] if base_name and base_name in name_to_path and base_name not in used else None
+        if base_path:
+            used.add(base_name)
+        damage_paths = []
+        for fname in damage_names:
+            if fname and fname in name_to_path and fname not in used:
+                damage_paths.append(name_to_path[fname])
+                used.add(fname)
+        result[entity] = _AIMatch(base=base_path, damage_states=damage_paths)
+    return result
+
+
 # --- encoding ---
 
 
@@ -230,6 +448,9 @@ def build(semantic_spec: dict, technical_spec: dict, normalized_video: Path) -> 
     drops: list[str] = []
     used_files: set[Path] = set()
 
+    # AI-first resolution: Gemini describes files, Claude picks best match per entity
+    ai_matches = _ai_resolve_assets(asset_map)
+
     def _character_fallback() -> Path | None:
         """Any unused character-like file in the asset folder."""
         if not ASSETS_DIR.exists():
@@ -247,26 +468,44 @@ def build(semantic_spec: dict, technical_spec: dict, normalized_video: Path) -> 
     for entity_name, slot in asset_map.items():
         if slot.get("role") == "background":
             continue  # backgrounds resolved separately, always
-        candidate = next(
-            (p for p in _candidate_files(entity_name) if p not in used_files),
-            None,
-        )
-        # Last-resort: unit-type entity, no token match → any unused character file
+        ai_match = ai_matches.get(entity_name)
+        # 1. AI base match
+        candidate = ai_match.base if ai_match else None
+        if candidate in used_files:
+            candidate = None
+        # 2. Token-overlap fallback
+        if candidate is None:
+            candidate = next(
+                (p for p in _candidate_files(entity_name) if p not in used_files),
+                None,
+            )
+        # 3. Last-resort: unit-type entity → any unused character file
         if candidate is None and _tokens(entity_name) & UNIT_HINT_TOKENS:
             candidate = _character_fallback()
         if candidate is not None:
             used_files.add(candidate)
             img = _load_sprite(candidate)
-            source = "folder"
+            source = "ai" if ai_match and ai_match.base == candidate else "folder"
         else:
             img = _make_placeholder(entity_name)
             source = "placeholder"
         b64, raw_bytes = _encode_png_b64(img)
+        total_bytes += raw_bytes
+        # Encode damage state variants
+        damage_states = []
+        for dmg_path in (ai_match.damage_states if ai_match else []):
+            if dmg_path not in used_files:
+                used_files.add(dmg_path)
+                dmg_img = _load_sprite(dmg_path)
+                dmg_b64, dmg_bytes = _encode_png_b64(dmg_img)
+                damage_states.append({"png_b64": dmg_b64, "w": dmg_img.width, "h": dmg_img.height})
+                total_bytes += dmg_bytes
         entities[entity_name] = {
             "png_b64": b64,
             "w": img.width,
             "h": img.height,
             "source": source,
+            "damage_states": damage_states,
         }
         total_bytes += raw_bytes
 
