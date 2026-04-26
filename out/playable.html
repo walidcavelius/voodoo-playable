@@ -466,6 +466,18 @@ function simulateGameTick(dt){
           const dmg = p.damage;
           player.hp = Math.max(0, player.hp - dmg);
           pushDmg(p.x, p.y, dmg, {big: true, crit: dmg >= 18});
+          // Castle hit always splashes onto a random unit
+          if (units.length){
+            const target = units[Math.floor(Math.random() * units.length)];
+            target.hp -= dmg;
+            const up = unitScreenPos(target);
+            pushDmg(up.x, up.y, dmg, {big: false});
+            if (target.hp <= 0){
+              const fl = getCastleFloors(player)[target.floorIdx];
+              tombs.push({ floorIdx: target.floorIdx, x: fl.x, y: fl.y, life: 6 });
+              units.splice(units.indexOf(target), 1);
+            }
+          }
         }
         explode(p.x, p.y, "#ff6666", true, true);
         bigImpact(p.x, p.y);
