@@ -321,26 +321,32 @@ function onPointerDown(e){
       return;
     }
   }
-  // Check unit drag — convert pointer screen coords to world coords for hit-test
-  // Generous hit zone: any tap within the castle area picks the closest unit
+  // Check unit drag — per-character bounding box hit-test (strict to character, not whole castle).
+  // Sprite is 60×60 drawn at offset (-30,-50)..(30,10) relative to anchor (= floor position).
+  // Generous padding for finger ergonomics; floors are 90 apart so 20px pad keeps zones clean.
   const wp = screenToWorld(p);
-  const inCastle =
-    wp.x > player.x - CASTLE_W/2 - 40 && wp.x < player.x + CASTLE_W/2 + 40 &&
-    wp.y > player.y - CASTLE_H - 40    && wp.y < player.y + 40;
+  const HIT_PAD = 22;
+  const SPR_W = 60, SPR_H = 60, SPR_OY = -20; // visual center is 20px above anchor
   let best = null, bestDist2 = Infinity;
   for (const u of units){
     if (u.dead) continue;
     const up = unitScreenPos(u);
-    const dx = wp.x - up.x, dy = wp.y - up.y;
+    const left   = up.x - SPR_W/2 - HIT_PAD;
+    const right  = up.x + SPR_W/2 + HIT_PAD;
+    const top    = up.y + SPR_OY - SPR_H/2 - HIT_PAD;
+    const bottom = up.y + SPR_OY + SPR_H/2 + HIT_PAD;
+    if (wp.x < left || wp.x > right || wp.y < top || wp.y > bottom) continue;
+    const dx = wp.x - up.x;
+    const dy = wp.y - (up.y + SPR_OY);
     const d2 = dx*dx + dy*dy;
     if (d2 < bestDist2){
       bestDist2 = d2;
       best = { unit: u, up };
     }
   }
-  // Accept the closest unit if tap is in castle area, OR within ~150 px of any unit
-  if (best && (inCastle || bestDist2 < 150*150)){
+  if (best){
     aiming = { unit: best.unit, sx: best.up.x, sy: best.up.y, cx: wp.x, cy: wp.y };
+    playSound("select");
     return;
   }
 }
@@ -365,7 +371,7 @@ function onPointerUp(e){
   const dx = aiming.sx - wp.x;
   const dy = aiming.sy - wp.y;
   const len = Math.hypot(dx,dy);
-  if (len > 20){
+  if (len > 8){
     const firedUnit = aiming.unit;
     fireUnit(firedUnit, dx, dy, len);
     // Switch to "enemy_delay" — cards grey out, no input
@@ -1236,6 +1242,17 @@ function drawProjectile(p){
 
 function drawAimLine(){
   if (!aiming) return;
+  // Pulsing selection ring around the chosen unit
+  {
+    const t = performance.now() * 0.006;
+    const r = 38 + Math.sin(t) * 4;
+    ctx.save();
+    ctx.strokeStyle = "rgba(255,235,80,0.95)";
+    ctx.lineWidth = 4;
+    ctx.shadowColor = "#ffd400"; ctx.shadowBlur = 16;
+    ctx.beginPath(); ctx.arc(aiming.sx, aiming.sy - 20, r, 0, Math.PI*2); ctx.stroke();
+    ctx.restore();
+  }
   const dx = aiming.sx - aiming.cx;
   const dy = aiming.sy - aiming.cy;
   const len = Math.hypot(dx,dy);
@@ -1736,27 +1753,9 @@ function tick(dt){
     return;
   }
   if (state === "pre_game"){
-    simulateGameTick(dt);
     cameraUpdate(dt);
     preGameElapsed += dt*1000;
-    // Auto-fire demo shots without affecting turn state
-    if (!preGameFired && preGameElapsed > 800){
-      preGameFired = true;
-      if (units.length){
-        const u = units[0];
-        const up = unitScreenPos(u);
-        const targetX = enemy.x;
-        const targetY = enemy.y - 200;
-        const dx = up.x - targetX;
-        const dy = (up.y - targetY) - 100;
-        const len = Math.hypot(dx,dy);
-        const ang = Math.atan2(dy,dx);
-        const speed = 800;
-        spawnProjectile(up.x, up.y, Math.cos(ang)*speed, Math.sin(ang)*speed, 0, "rocket");
-      }
-      // Enemy fires back after a short delay
-      setTimeout(() => { if (state === "pre_game") spawnEnemyProjectile(); }, 600);
-    }
+    // Intro is now silent — no auto-fire, just camera settling on the player castle
     if (preGameElapsed >= CONFIG.intro.autoPlayMs){
       state = "hint";
       hintStartMs = performance.now();
@@ -1796,7 +1795,6 @@ function tick(dt){
 }
 
 let bootElapsed = 0;
-let preGameFired = false;
 
 function render(){
   ctx.clearRect(0,0,LOGICAL_W,LOGICAL_H);
