@@ -346,7 +346,7 @@ function spawnEnemyProjectile(){
   const vx = dx/t;
   const vy = dy/t - 200;
   projectiles.push({
-    x:ex, y:ey, vx, vy, damage: 6, kind:"rocket",
+    x:ex, y:ey, vx, vy, damage: 18, kind:"rocket",
     fromPlayer: false, life: 4, trail: [], gravity: true
   });
   playSound("rocket_fire");
