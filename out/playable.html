@@ -140,13 +140,8 @@ const UNIT_TYPES = {
 };
 
 const CARD_ORDER = ["red_alien","skeleton","goblin"];
-let cards = []; // {type, x, y, w, h, cooldownUntil, unlockAt}
-
 // Aiming
 let aiming = null; // {unit, sx, sy, cx, cy}
-
-// Turn system: "player" | "enemy"
-let currentTurn = "player";
 
 function resetGame(){
   player = { x: 280, y: GROUND_Y - 20, hp: 100, maxHp: 100, vx: 0, side:"left" };
@@ -157,25 +152,10 @@ function resetGame(){
   rings = [];
   flash = null;
   damageNumbers = [];
-  currentTurn = "player";
-  // Cards: red_alien immediately, skeleton at 6s, goblin at 14s
-  cards = [
-    { type:"red_alien", cooldownUntil: 0, unlockAt: 0 },
-    { type:"skeleton",  cooldownUntil: 0, unlockAt: 6000 },
-    { type:"goblin",    cooldownUntil: 0, unlockAt: 14000 }
-  ];
-  // Layout cards
-  const cardW = 160, cardH = 140, gap = 24;
-  const totalW = cardW*3 + gap*2;
-  const startX = (LOGICAL_W - totalW)/2;
-  for (let i=0;i<3;i++){
-    cards[i].x = startX + i*(cardW+gap);
-    cards[i].y = LOGICAL_H - cardH - 40;
-    cards[i].w = cardW;
-    cards[i].h = cardH;
-  }
-  // Spawn an initial red_alien on player castle
+  // Spawn all 3 characters from the start
   spawnUnit("red_alien");
+  spawnUnit("skeleton");
+  spawnUnit("goblin");
   camera.x = LOGICAL_W/2; camera.y = LOGICAL_H/2; camera.zoom = 1; camera.targetZoom = 1;
   inactivityMs = 0;
   gameElapsedMs = 0;
@@ -210,6 +190,7 @@ function spawnUnit(type){
         hp: 30,
         maxHp: 30,
         level: 1,
+        cooldownUntil: 0,
       });
       return true;
     }
@@ -259,27 +240,10 @@ function onPointerDown(e){
     return;
   }
   if (state !== "play") return;
-  if (currentTurn !== "player") return; // block input during enemy turn
   inactivityMs = 0;
-  // Cards are in screen/logical space — convert world p back to screen for hit detection
-  const sp = {
-    x: (p.x - camera.x) * camera.zoom + LOGICAL_W/2,
-    y: (p.y - camera.y) * camera.zoom + LOGICAL_H/2
-  };
-  // Check card tap
-  for (const c of cards){
-    if (gameElapsedMs < c.unlockAt) continue;
-    if (performance.now() < c.cooldownUntil) continue;
-    if (pointInRect(sp.x,sp.y,c)){
-      if (spawnUnit(c.type)){
-        c.cooldownUntil = performance.now() + CONFIG.unit.spawnCooldownMs;
-        playSound("spawn");
-      }
-      return;
-    }
-  }
-  // Check unit drag
+  // Click/tap a unit to start aiming with it
   for (const u of units){
+    if (performance.now() < u.cooldownUntil) continue;
     const up = unitScreenPos(u);
     const dx = p.x - up.x, dy = p.y - up.y;
     if (dx*dx + dy*dy < (CASTLE_W*0.3)*(CASTLE_W*0.3)){
@@ -305,12 +269,8 @@ function onPointerUp(e){
   if (len > 20){
     const firedUnit = aiming.unit;
     fireUnit(firedUnit, dx, dy, len);
-    // For stream mode, delay turn switch until stream finishes
-    if (UNIT_TYPES[firedUnit.type].fireMode === "stream"){
-      setTimeout(() => { currentTurn = "enemy"; }, 1600);
-    } else {
-      currentTurn = "enemy";
-    }
+    const cooldown = UNIT_TYPES[firedUnit.type].fireMode === "stream" ? 2500 : 1800;
+    firedUnit.cooldownUntil = performance.now() + cooldown;
   }
   aiming = null;
 }
@@ -403,11 +363,11 @@ function simulateGameTick(dt){
     }
   }
 
-  // Enemy fires on its turn, after a short delay
-  if (currentTurn === "enemy" && enemy.hp > 0){
+  // Enemy fires continuously on its own timer
+  if (enemy.hp > 0){
     enemy.fireTimer -= dt*1000;
     if (enemy.fireTimer <= 0){
-      enemy.fireTimer = 900; // reset for next turn
+      enemy.fireTimer = CONFIG.enemy.fireIntervalMs;
       spawnEnemyProjectile();
     }
   }
@@ -457,10 +417,18 @@ function simulateGameTick(dt){
             camera.impactHoldX = player.x;
             camera.impactHoldY = player.y - CASTLE_H * 0.5;
             camera.impactHoldUntil = performance.now() + 650;
-            if (u.hp <= 0) units.splice(j, 1);
+            if (u.hp <= 0){
+              const deadFloor = u.floorIdx, deadType = u.type;
+              units.splice(j, 1);
+              setTimeout(() => {
+                if (state === "play" || state === "hint"){
+                  const fl = getCastleFloors(player);
+                  units.push({ type:deadType, floorIdx:deadFloor, floorY:fl[deadFloor].y,
+                    offsetX:0, offsetY:0, firing:false, hp:30, maxHp:30, level:1, cooldownUntil: performance.now()+1500 });
+                }
+              }, 1500);
+            }
             projectiles.splice(i,1);
-            currentTurn = "player";
-            enemy.fireTimer = 900;
             hitUnit = true;
             break;
           }
@@ -480,14 +448,11 @@ function simulateGameTick(dt){
         camera.impactHoldY = player.y - CASTLE_H * 0.5;
         camera.impactHoldUntil = performance.now() + 650;
         projectiles.splice(i,1);
-        currentTurn = "player"; // hand back to player
-        enemy.fireTimer = 900;
         continue;
       }
     }
     if (p.y > GROUND_Y || p.life <= 0 || p.x < -100 || p.x > WORLD_W+100){
       if (p.y > GROUND_Y) explode(p.x, GROUND_Y, "#aa8855", false, false);
-      if (!p.fromPlayer) { currentTurn = "player"; enemy.fireTimer = 900; } // missed — give turn back
       projectiles.splice(i,1);
     }
   }
@@ -898,25 +863,16 @@ function drawUnit(u){
     ctx.fillStyle = "#fff"; ctx.font = "bold 10px sans-serif"; ctx.textAlign="center";
     ctx.fillText(u.type.slice(0,3).toUpperCase(), 0, -55);
   }
-  // HP bar above unit — always visible, with level badge on the left
-  {
-    const barW = 60, barH = 8;
-    const bx = -barW/2, by = -70;
-    const hpFrac = u.hp / u.maxHp;
-    ctx.fillStyle = "#300";
-    ctx.fillRect(bx, by, barW, barH);
-    ctx.fillStyle = hpFrac > 0.6 ? "#4cff4c" : hpFrac > 0.3 ? "#ffcc00" : "#ff3333";
-    ctx.fillRect(bx, by, barW * hpFrac, barH);
-    ctx.strokeStyle = "#000"; ctx.lineWidth = 1;
-    ctx.strokeRect(bx, by, barW, barH);
-    // Level label to the left of the bar
-    const lv = u.level || 1;
-    ctx.font = "bold 10px sans-serif";
-    ctx.textAlign = "center";
-    ctx.strokeStyle = "#000"; ctx.lineWidth = 2;
-    ctx.fillStyle = "#fff";
-    ctx.strokeText("Lv." + lv, bx - 10, by + barH - 1);
-    ctx.fillText("Lv." + lv, bx - 10, by + barH - 1);
+  // Per-unit cooldown overlay
+  const now = performance.now();
+  if (u.cooldownUntil > now){
+    const cdFrac = Math.max(0, (u.cooldownUntil - now) / 2000);
+    ctx.fillStyle = "rgba(0,0,0,0.55)";
+    ctx.beginPath(); ctx.arc(0, -25, 30, 0, Math.PI*2); ctx.fill();
+    ctx.strokeStyle = "#fff"; ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(0, -25, 22, -Math.PI/2, -Math.PI/2 + (1-cdFrac)*Math.PI*2);
+    ctx.stroke();
   }
   ctx.restore();
 }
@@ -1078,46 +1034,6 @@ function drawHUD(){
   ctx.strokeText(pPct, 78, 60); ctx.fillStyle="#fff"; ctx.fillText(pPct, 78, 60);
   ctx.textAlign = "right";
   ctx.strokeText(ePct, LOGICAL_W-78, 60); ctx.fillText(ePct, LOGICAL_W-78, 60);
-
-  // cards
-  for (const c of cards){
-    const locked = gameElapsedMs < c.unlockAt;
-    const onCD = performance.now() < c.cooldownUntil;
-    ctx.save();
-    ctx.fillStyle = "rgba(255,255,255,0.92)";
-    ctx.strokeStyle = "#222"; ctx.lineWidth = 3;
-    ctx.beginPath();
-    if (ctx.roundRect) ctx.roundRect(c.x, c.y, c.w, c.h, 14); else ctx.rect(c.x,c.y,c.w,c.h);
-    ctx.fill(); ctx.stroke();
-
-    // icon
-    const t = UNIT_TYPES[c.type];
-    const sprite = ASSETS && ASSETS[t.asset];
-    if (sprite && sprite.complete && sprite.naturalWidth){
-      ctx.drawImage(sprite, c.x+20, c.y+10, c.w-40, c.h-40);
-    } else {
-      let color = "#ff5050";
-      if (c.type === "skeleton") color = "#e0e0e0";
-      if (c.type === "goblin") color = "#5ec24a";
-      ctx.fillStyle = color;
-      ctx.beginPath(); ctx.arc(c.x+c.w/2, c.y+c.h/2-10, 32, 0, Math.PI*2); ctx.fill();
-    }
-    ctx.fillStyle = "#222"; ctx.font = "bold 14px sans-serif"; ctx.textAlign = "center";
-    const labels = { red_alien:"ALIEN", skeleton:"SKELETON", goblin:"GOBLIN" };
-    ctx.fillText(labels[c.type], c.x+c.w/2, c.y+c.h-12);
-
-    if (locked){
-      ctx.fillStyle = "rgba(0,0,0,0.6)";
-      ctx.fillRect(c.x, c.y, c.w, c.h);
-      ctx.fillStyle = "#fff"; ctx.font = "bold 30px sans-serif";
-      ctx.fillText("🔒", c.x+c.w/2, c.y+c.h/2+10);
-    } else if (onCD){
-      const pct = (c.cooldownUntil - performance.now())/CONFIG.unit.spawnCooldownMs;
-      ctx.fillStyle = "rgba(0,0,0,0.55)";
-      ctx.fillRect(c.x, c.y, c.w, c.h*pct);
-    }
-    ctx.restore();
-  }
 
   // (damage numbers rendered in world space — see drawWorld)
 }
