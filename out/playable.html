@@ -329,8 +329,15 @@ function spawnProjectile(x,y,vx,vy,damage,kind){
 function spawnEnemyProjectile(){
   const ex = enemy.x;
   const ey = enemy.y - 200;
-  const tx = player.x;
-  const ty = player.y - 150;
+  // Aim at a random unit if any, otherwise aim at the castle mid-height
+  let tx, ty;
+  if (units.length){
+    const target = units[Math.floor(Math.random() * units.length)];
+    const up = unitScreenPos(target);
+    tx = up.x; ty = up.y;
+  } else {
+    tx = player.x; ty = player.y - 220;
+  }
   const dx = tx-ex, dy = ty-ey;
   const dist = Math.hypot(dx,dy);
   const speed = 500;
@@ -888,8 +895,8 @@ function drawUnit(u){
     ctx.fillStyle = "#fff"; ctx.font = "bold 10px sans-serif"; ctx.textAlign="center";
     ctx.fillText(u.type.slice(0,3).toUpperCase(), 0, -55);
   }
-  // HP bar (shown when damaged)
-  if (u.hp < u.maxHp){
+  // HP bar (always visible)
+  {
     const barW = 44, barH = 6, bx = -22, by = -68;
     ctx.fillStyle = "#300"; ctx.fillRect(bx, by, barW, barH);
     const hf = u.hp / u.maxHp;
