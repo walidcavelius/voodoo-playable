@@ -1138,7 +1138,7 @@ function drawWorld(){
     ctx.save(); ctx.globalAlpha = a;
     const tSprite = ASSETS && ASSETS["tombstone"];
     if (tSprite && tSprite.complete && tSprite.naturalWidth){
-      ctx.drawImage(tSprite, tb.x - 50, tb.y - 110, 100, 110);
+      ctx.drawImage(tSprite, tb.x - 50, tb.y - 55, 100, 110);
     } else {
       ctx.fillStyle = "#888"; ctx.font = "bold 28px sans-serif"; ctx.textAlign = "center";
       ctx.fillText("✝", tb.x, tb.y - 8);
