@@ -37,7 +37,7 @@ const CONFIG = {
   enemy: { fireIntervalMs: 2500, hpScaling: 1.0 },
   rocket: { damageScaling: 1.0 },
   goblin: { rapidFireRateHz: 8 },
-  intro: { autoPlayMs: 2000, hintMinMs: 800 },
+  intro: { autoPlayMs: 3500, hintMinMs: 800 },
   camera: { zoomMin: 0.7, zoomMax: 1.2, zoomSpeed: 0.05, panSpeed: 0.05, padding: 80, shakeDuration: 220, shakeMagnitude: 10 }
 };
 
@@ -307,7 +307,7 @@ function fireUnit(u, dx, dy, len){
       x:up.x, y:up.y, ox:up.x, oy:up.y,
       tx:enemy.x, ty:enemy.y - 200,
       dx:ndx, dy:ndy,
-      t:0, duration:2.2,
+      t:0, duration:1.5,
       vx:0, vy:0,
     });
     playSound("rocket_fire");
@@ -393,8 +393,8 @@ function simulateGameTick(dt){
       const prog = Math.min(p.t / p.duration, 1);
       const θ = prog * Math.PI * 2;
       const env = Math.sin(Math.PI * prog);
-      const uOff = 80 * Math.cos(θ) * env;
-      const vOff = 200 * Math.sin(2 * θ) * env;
+      const uOff = 50 * Math.cos(θ) * env;
+      const vOff = 90 * Math.sin(2 * θ) * env;
       p.x = p.ox + (p.tx - p.ox) * prog + p.dx * uOff - p.dy * vOff;
       p.y = p.oy + (p.ty - p.oy) * prog + p.dy * uOff + p.dx * vOff;
       p.life = prog < 1 ? 1 : 0;
