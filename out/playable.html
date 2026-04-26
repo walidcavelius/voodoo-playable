@@ -376,12 +376,11 @@ function spawnEnemyProjectile(){
 // --- Simulation tick (shared between pre_game and play) ---
 function simulateGameTick(dt){
   gameElapsedMs += dt*1000;
-  // Castles converge
-  const minDist = CASTLE_W + 40;
+  // Castles converge — enemy marches toward player at CONFIG speed
+  const minDist = CASTLE_W * 2;
   const distance = enemy.x - player.x;
   if (distance > minDist){
-    player.x += player.vx * dt;
-    enemy.x += enemy.vx * dt;
+    enemy.x -= CONFIG.castle.speedPxPerS * dt;
   }
 
   // Update units
