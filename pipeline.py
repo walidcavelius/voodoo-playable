@@ -12,6 +12,7 @@ from typing import Optional
 
 import anthropic
 import click
+import requests
 from dotenv import load_dotenv
 
 from stages import assets, audio, codegen, codegen_agent, ingest, semantic, technical, verify
@@ -20,6 +21,7 @@ load_dotenv()
 
 CACHE_ROOT = Path("cache")
 OUT_ROOT = Path("out")
+ST_API_BASE = "https://api.sensortower.com"
 
 
 def video_hash(path: Path) -> str:
@@ -122,8 +124,16 @@ def run(video: Path, out_path: Path | None, no_cache: bool, skip_verify: bool, a
 
     # Stage 6: verify
     if not skip_verify:
-        verdict = verify.run(out_path, semantic_spec)
-        click.echo(f"verify: {verdict.get('status')}")
+        verdict = verify.run(
+            out_path, semantic_spec,
+            technical_spec=technical_spec,
+            asset_manifest=asset_manifest,
+            audio_manifest=audio_manifest,
+            provider="gemini",
+        )
+        click.echo(f"verify: {verdict.get('status')} ({verdict.get('iterations', 0)} iterations)")
+        for issue in verdict.get("issues", []):
+            click.echo(f"  - {issue}")
 
 
 def _apply_role_multipliers(technical_spec: dict, role_multipliers: dict) -> dict:
@@ -275,6 +285,177 @@ def variant(variant_name: str, video: Path, use_ai: bool, out_path: Optional[Pat
     out_path.write_text(html)
     size_mb = out_path.stat().st_size / (1024 * 1024)
     click.echo(f"variant '{variant_name}' → {out_path} ({size_mb:.2f} MB)")
+
+
+# --- SensorTower helpers ---
+
+
+def _st_get(path: str, **params) -> dict:
+    key = os.environ.get("SENSORTOWER_API_KEY")
+    if not key:
+        raise RuntimeError("SENSORTOWER_API_KEY is not set")
+    resp = requests.get(f"{ST_API_BASE}{path}", params={"auth_token": key, **params}, timeout=30)
+    resp.raise_for_status()
+    return resp.json()
+
+
+def _st_search(term: str) -> list[dict]:
+    return _st_get("/v1/unified/search_entities", entity_type="app", term=term, limit=10)
+
+
+def _st_pick_app(results: list[dict], term: str) -> dict:
+    """Auto-pick best match: exact name first, then Voodoo publisher, then top result."""
+    term_lower = term.lower()
+    for app in results:
+        if app.get("name", "").lower() == term_lower:
+            return app
+    for app in results:
+        if "voodoo" in app.get("publisher_name", "").lower():
+            return app
+    return results[0]
+
+
+def _st_fetch_videos(app_id: str, max_videos: int) -> list[str]:
+    """Return up to max_videos portrait creative URLs sorted by share desc."""
+    data = _st_get(
+        "/v1/unified/ad_intel/creatives",
+        app_ids=app_id,
+        start_date="2024-01-01",
+        end_date=datetime.now().strftime("%Y-%m-%d"),
+        countries="US,GB,FR,DE",
+        networks="Admob,Unity,Applovin,Facebook,TikTok,Meta Audience Network,Mintegral,Vungle",
+        ad_types="video,video-interstitial,video-other",
+        limit=50,
+    )
+    units = sorted(data.get("ad_units", []), key=lambda u: u.get("share", 0), reverse=True)
+    urls, seen = [], set()
+    for unit in units:
+        for c in unit.get("creatives", []):
+            w, h, dur = c.get("width", 0), c.get("height", 0), c.get("video_duration", 0) or 0
+            url = c.get("creative_url", "")
+            if url and url not in seen and h > w and 10 <= dur <= 90:
+                urls.append(url)
+                seen.add(url)
+        if len(urls) >= max_videos:
+            break
+    return urls[:max_videos]
+
+
+def _st_download(url: str, dest: Path) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with requests.get(url, stream=True, timeout=60) as r:
+        r.raise_for_status()
+        total = int(r.headers.get("content-length", 0))
+        with dest.open("wb") as f, click.progressbar(length=total, label=dest.name) as bar:
+            for chunk in r.iter_content(chunk_size=1 << 16):
+                f.write(chunk)
+                bar.update(len(chunk))
+    return dest
+
+
+@cli.command()
+@click.argument("game_name")
+@click.option("--videos", "num_videos", default=2, show_default=True,
+              help="Number of creatives to download and analyze together.")
+@click.option("--out", "out_path", type=click.Path(path_type=Path), default=None)
+@click.option("--skip-verify", is_flag=True)
+@click.option("--agent", is_flag=True, help="Use agentic multi-turn codegen.")
+def fetch(game_name: str, num_videos: int, out_path: Path | None, skip_verify: bool, agent: bool) -> None:
+    """Search SensorTower for GAME_NAME, download top video creatives, and run the pipeline."""
+    click.echo(f"searching SensorTower for '{game_name}'…")
+    results = _st_search(game_name)
+    if not results:
+        click.echo("no results found", err=True)
+        sys.exit(1)
+
+    app = _st_pick_app(results, game_name)
+    app_id = app["app_id"]
+    click.echo(f"selected: {app['name']} by {app.get('publisher_name', '?')} (id={app_id})")
+
+    click.echo(f"fetching up to {num_videos} portrait video creative(s)…")
+    urls = _st_fetch_videos(app_id, num_videos)
+    if not urls:
+        click.echo("no portrait video creatives found", err=True)
+        sys.exit(1)
+    click.echo(f"found {len(urls)} creative(s)")
+
+    dl_dir = CACHE_ROOT / "st_videos" / app_id
+    video_paths = []
+    for i, url in enumerate(urls):
+        dest = dl_dir / f"creative_{i}.mp4"
+        if dest.exists():
+            click.echo(f"already cached: {dest}")
+        else:
+            _st_download(url, dest)
+        video_paths.append(dest)
+
+    slug = game_name.lower().replace(" ", "_")
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    out_path = out_path or OUT_ROOT / f"playable_{slug}_{timestamp}.html"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Reuse run logic: hash primary video, run pipeline
+    primary = video_paths[0]
+    vhash = video_hash(primary)
+    cdir = cache_dir(vhash)
+    click.echo(f"video hash: {vhash} ({len(video_paths)} video(s))")
+
+    norm_videos = []
+    for v in video_paths:
+        vh = video_hash(v)
+        p = stage_cache(vh, "ingest")
+        if not (data := cached(p)):
+            data = ingest.normalize(v, cache_dir(vh))
+            write_cache(p, data)
+        norm_videos.append(Path(data["normalized_path"]))
+    norm_video = norm_videos[0]
+    click.echo(f"ingest done: {norm_video} ({data['orientation']})")
+
+    p = stage_cache(vhash, "semantic")
+    if not (semantic_spec := cached(p)):
+        semantic_spec = semantic.analyze(norm_videos if len(norm_videos) > 1 else norm_videos[0])
+        write_cache(p, semantic_spec)
+    click.echo(f"semantic spec done: genre={semantic_spec.get('genre')}")
+
+    p = stage_cache(vhash, "technical")
+    if not (technical_spec := cached(p)):
+        technical_spec = technical.derive(semantic_spec)
+        write_cache(p, technical_spec)
+    click.echo(f"technical spec done: {len(technical_spec.get('tunables', {}))} tunables")
+
+    p = stage_cache(vhash, "assets")
+    if not (asset_manifest := cached(p)):
+        asset_manifest = assets.build(semantic_spec, technical_spec, norm_video)
+        write_cache(p, asset_manifest)
+
+    p = stage_cache(vhash, "audio")
+    if not (audio_manifest := cached(p)):
+        audio_manifest = audio.extract(norm_video, semantic_spec)
+        write_cache(p, audio_manifest)
+    click.echo(f"assets ready: {len(asset_manifest['entities'])} sprites, {len(audio_manifest['clips'])} sfx")
+
+    _codegen = codegen_agent if agent else codegen
+    html = _codegen.generate(
+        semantic_spec=semantic_spec,
+        technical_spec=technical_spec,
+        asset_manifest=asset_manifest,
+        audio_manifest=audio_manifest,
+    )
+    out_path.write_text(html)
+    size_mb = out_path.stat().st_size / (1024 * 1024)
+    click.echo(f"codegen done: {out_path} ({size_mb:.2f} MB)")
+
+    if not skip_verify:
+        verdict = verify.run(
+            out_path, semantic_spec,
+            technical_spec=technical_spec,
+            asset_manifest=asset_manifest,
+            audio_manifest=audio_manifest,
+            provider="gemini",
+        )
+        click.echo(f"verify: {verdict.get('status')} ({verdict.get('iterations', 0)} iterations)")
+        for issue in verdict.get("issues", []):
+            click.echo(f"  - {issue}")
 
 
 @cli.command()

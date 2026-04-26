@@ -194,7 +194,7 @@ def run(
     technical_spec: dict | None = None,
     asset_manifest: dict | None = None,
     audio_manifest: dict | None = None,
-    provider: str = "claude",
+    provider: str = "gemini",
     max_iterations: int = DEFAULT_MAX_ITERATIONS,
 ) -> dict:
     """Headless Playwright + vision critique against semantic_spec.
