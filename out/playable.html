@@ -1291,9 +1291,37 @@ function initHintOverlay(){
   if (document.getElementById("hint-overlay")) return;
   const overlay = document.createElement("div");
   overlay.id = "hint-overlay";
-  overlay.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:10;display:flex;align-items:center;justify-content:center;flex-direction:column;";
-  overlay.innerHTML = `<div id="ghost-hand">👆</div><div id="hint-label">Drag from a Unit to Aim & Fire!</div>`;
+  overlay.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:10;";
+  const hand = document.createElement("div");
+  hand.id = "ghost-hand";
+  hand.textContent = "👆";
+  hand.style.cssText = "position:absolute;font-size:72px;transform:translate(-50%,-100%);";
+  const lbl = document.createElement("div");
+  lbl.id = "hint-label";
+  lbl.textContent = "Drag from a Unit to Aim & Fire!";
+  lbl.style.cssText = "position:absolute;color:#fff;font:bold 18px/1 sans-serif;text-shadow:0 1px 3px #000;text-align:center;transform:translate(-50%,0);white-space:nowrap;";
+  overlay.appendChild(hand);
+  overlay.appendChild(lbl);
   document.body.appendChild(overlay);
+}
+
+function positionHintFinger(){
+  const hand = document.getElementById("ghost-hand");
+  const lbl  = document.getElementById("hint-label");
+  if (!hand || !units.length) return;
+  const u = units[0];
+  const up = unitScreenPos(u);
+  // world → logical canvas
+  const lx = (up.x - camera.x) * camera.zoom + LOGICAL_W / 2;
+  const ly = (up.y - camera.y) * camera.zoom + LOGICAL_H / 2;
+  // logical → CSS pixels
+  const r = canvas.getBoundingClientRect();
+  const sx = r.left + lx * (r.width  / LOGICAL_W);
+  const sy = r.top  + ly * (r.height / LOGICAL_H);
+  hand.style.left = sx + "px";
+  hand.style.top  = sy + "px";
+  lbl.style.left  = sx + "px";
+  lbl.style.top   = (sy + 8) + "px";
 }
 
 function removeHintOverlay(){
@@ -1374,6 +1402,7 @@ function tick(dt){
   if (state === "hint"){
     if (performance.now() >= simFreezeUntil) simulateGameTick(dt);
     cameraUpdate(dt);
+    positionHintFinger();
     return;
   }
   if (state === "play"){
