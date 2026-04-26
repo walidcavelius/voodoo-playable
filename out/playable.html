@@ -719,8 +719,8 @@ function cameraUpdate(dt){
   let targetX, targetY, targetZoom;
   const midY = LOGICAL_H * 0.55;
 
-  // Find the leading player projectile in flight
-  const flyingRocket = projectiles.find(p => p.fromPlayer);
+  // Find the leading player projectile in flight (only track during actual play)
+  const flyingRocket = (state === "play") ? projectiles.find(p => p.fromPlayer) : null;
 
   if (flyingRocket) {
     // Follow the rocket across the battlefield
@@ -1353,19 +1353,18 @@ function tick(dt){
       if (units.length){
         const u = units[0];
         const up = unitScreenPos(u);
-        const targetX = enemy.x;
-        const targetY = enemy.y - 200;
-        const dx = up.x - targetX;
-        const dy = (up.y - targetY) - 100;
-        const len = Math.hypot(dx,dy);
-        const ang = Math.atan2(dy,dx);
-        const speed = 800;
-        spawnProjectile(up.x, up.y, Math.cos(ang)*speed, Math.sin(ang)*speed, 0, "rocket");
+        const tx = enemy.x, ty = enemy.y - 200;
+        const dx = tx - up.x, dy = ty - up.y;
+        const dist = Math.hypot(dx, dy);
+        const speed = 700;
+        const t = dist / speed;
+        spawnProjectile(up.x, up.y, dx/t, dy/t - 220, 0, "rocket");
       }
       // Enemy fires back after a short delay
       setTimeout(() => { if (state === "pre_game") spawnEnemyProjectile(); }, 600);
     }
     if (preGameElapsed >= CONFIG.intro.autoPlayMs){
+      projectiles.length = 0; // clear intro rockets before player takes control
       state = "hint";
       hintStartMs = performance.now();
       initHintOverlay();
