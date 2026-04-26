@@ -421,7 +421,7 @@ function simulateGameTick(dt){
         if (state === "play") {
           const dmg = p.damage * CONFIG.rocket.damageScaling;
           enemy.hp = Math.max(0, enemy.hp - dmg);
-          pushDmg(p.x, p.y, dmg, {big: true, crit: dmg >= 25});
+          pushDmg(p.x, p.y, dmg, {big: true, crit: dmg >= 21});
         }
         explode(p.x, p.y, "#ffaa33", p.kind === "rocket", p.kind === "rocket");
         bigImpact(p.x, p.y);
@@ -472,7 +472,7 @@ function simulateGameTick(dt){
             const target = units[Math.floor(Math.random() * units.length)];
             target.hp -= dmg;
             const up = unitScreenPos(target);
-            pushDmg(up.x, up.y, dmg, {big: true, crit: dmg >= 25});
+            pushDmg(up.x, up.y, dmg, {big: true, crit: dmg >= 21});
             if (target.hp <= 0){
               const fl = getCastleFloors(player)[target.floorIdx];
               tombs.push({ floorIdx: target.floorIdx, x: fl.x, y: fl.y, life: 6 });
