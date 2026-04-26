@@ -1,0 +1,16 @@
+# Core vision
+opencv-python>=4.9
+numpy>=1.26
+Pillow>=10.0
+torch>=2.2
+torchvision>=0.17
+
+# Detection & tracking
+ultralytics>=8.2          # YOLOWorld + SAM2 + ByteTrack
+groundingdino @ git+https://github.com/IDEA-Research/GroundingDINO.git
+
+# Gemini
+google-genai>=0.8
+
+# Environment
+python-dotenv>=1.0

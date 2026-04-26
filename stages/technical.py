@@ -80,8 +80,11 @@ def _tool_schema() -> dict:
     return TechnicalSpec.model_json_schema()
 
 
-def derive(semantic_spec: dict) -> dict:
+def derive(semantic_spec: dict, grounding_hints: dict | None = None) -> dict:
     """Derive the TechnicalSpec from a SemanticSpec via Claude tool use.
+
+    grounding_hints: optional spatial summary from grounding.load() — used to anchor
+    assetMap positions and identify UI vs gameplay elements.
 
     Returns a TechnicalSpec dict. Raises on persistent validation failure.
     """
@@ -91,11 +94,21 @@ def derive(semantic_spec: dict) -> dict:
 
     client = _client()
 
+    grounding_block = ""
+    if grounding_hints and grounding_hints.get("summary_text"):
+        grounding_block = (
+            "\n\n## GROUNDING_HINTS\n"
+            "Use the spatial data below (sparingly) to inform button/UI placement in assetMap "
+            "and to name entities consistently with what was actually detected on screen.\n\n"
+            + grounding_hints["summary_text"]
+        )
+
     user_content = (
         "Here is the SemanticSpec. Emit the corresponding TechnicalSpec.\n\n"
         "```json\n"
         + json.dumps(semantic_spec, indent=2)
         + "\n```"
+        + grounding_block
     )
 
     last_err: Exception | None = None

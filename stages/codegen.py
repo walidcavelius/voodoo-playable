@@ -153,6 +153,7 @@ def generate(
     asset_manifest: dict,
     audio_manifest: dict,
     fix_issues: list[str] | None = None,
+    grounding_hints: dict | None = None,
 ) -> str:
     """Generate the complete HTML for the playable.
 
@@ -186,6 +187,16 @@ def generate(
             + "\n".join(f"- {issue}" for issue in fix_issues)
         )
 
+    grounding_block = ""
+    if grounding_hints and grounding_hints.get("summary_text"):
+        grounding_block = (
+            "\n\n## GROUNDING_HINTS\n"
+            "Pixel-accurate object positions from GroundingDINO. "
+            "Use these to position UI overlays and buttons at their real on-screen locations. "
+            "Do not invent positions that contradict these coordinates.\n\n"
+            + grounding_hints["summary_text"]
+        )
+
     dynamic_block = (
         "## SEMANTIC_SPEC\n```json\n"
         + json.dumps(semantic_spec, indent=2)
@@ -198,6 +209,7 @@ def generate(
         + "\n\n## SOUND_KEYS\n"
         + json.dumps(sound_keys)
         + fix_block
+        + grounding_block
         + "\n\nNow emit the playable HTML. Begin with `<!DOCTYPE html>`. "
         "Remember: include the literal `/*ASSETS_INJECTION*/` sentinel as the first line "
         "inside `<script>`."

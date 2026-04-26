@@ -15,7 +15,7 @@ import click
 import requests
 from dotenv import load_dotenv
 
-from stages import assets, audio, codegen, codegen_agent, ingest, semantic, technical, verify
+from stages import assets, audio, codegen, codegen_agent, grounding, ingest, semantic, technical, verify
 
 load_dotenv()
 
@@ -64,7 +64,9 @@ def cli():
 @click.option("--no-cache", is_flag=True, help="Ignore cached stage outputs.")
 @click.option("--skip-verify", is_flag=True, help="Skip the verify loop.")
 @click.option("--agent", is_flag=True, help="Use agentic multi-turn codegen instead of one-shot.")
-def run(video: Path, out_path: Path | None, no_cache: bool, skip_verify: bool, agent: bool) -> None:
+@click.option("--grounding", "grounding_path", type=click.Path(exists=True, dir_okay=False, path_type=Path), default=None,
+              help="Pre-computed GroundingDINO JSON (spatial hints for UI/button layout).")
+def run(video: Path, out_path: Path | None, no_cache: bool, skip_verify: bool, agent: bool, grounding_path: Path | None) -> None:
     """Run the full pipeline on a local video file."""
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     out_path = out_path or OUT_ROOT / f"playable_{timestamp}.html"
@@ -73,6 +75,11 @@ def run(video: Path, out_path: Path | None, no_cache: bool, skip_verify: bool, a
     vhash = video_hash(video)
     cdir = cache_dir(vhash)
     click.echo(f"video hash: {vhash}")
+
+    grounding_hints: dict | None = None
+    if grounding_path:
+        grounding_hints = grounding.load(grounding_path)
+        click.echo(f"grounding: {len(grounding_hints['objects'])} objects, {len(grounding_hints['buttons'])} buttons")
 
     # Stage 1: ingest
     p = stage_cache(vhash, "ingest")
@@ -92,7 +99,7 @@ def run(video: Path, out_path: Path | None, no_cache: bool, skip_verify: bool, a
     # Stage 3: TechnicalSpec
     p = stage_cache(vhash, "technical")
     if no_cache or not (technical_spec := cached(p)):
-        technical_spec = technical.derive(semantic_spec)
+        technical_spec = technical.derive(semantic_spec, grounding_hints=grounding_hints)
         write_cache(p, technical_spec)
     click.echo(f"technical spec done: {len(technical_spec.get('tunables', {}))} tunables")
 
@@ -115,6 +122,7 @@ def run(video: Path, out_path: Path | None, no_cache: bool, skip_verify: bool, a
         technical_spec=technical_spec,
         asset_manifest=asset_manifest,
         audio_manifest=audio_manifest,
+        grounding_hints=grounding_hints,
     )
     out_path.write_text(html)
     size_mb = out_path.stat().st_size / (1024 * 1024)

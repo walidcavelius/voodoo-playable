@@ -16,6 +16,13 @@ cache/
 *.webm
 *.mov
 
+# CV pipeline — model weights and outputs
+cv/models/*.pt
+cv/models/*.pth
+cv/videos/
+cv/outputs/
+cv/output-assets/
+
 # OS
 .DS_Store
 Thumbs.db
