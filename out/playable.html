@@ -465,14 +465,14 @@ function simulateGameTick(dt){
         if (state === "play") {
           const dmg = p.damage;
           // Small castle damage
-          player.hp = Math.max(0, player.hp - Math.round(dmg * 0.3));
-          pushDmg(p.x, p.y, Math.round(dmg * 0.3), {big: false});
+          player.hp = Math.max(0, player.hp - Math.round(dmg * 0.5));
+          pushDmg(p.x, p.y, Math.round(dmg * 0.5), {big: false});
           // Big hit on a random unit
           if (units.length){
             const target = units[Math.floor(Math.random() * units.length)];
-            target.hp -= dmg;
+            target.hp -= Math.round(dmg * 0.6);
             const up = unitScreenPos(target);
-            pushDmg(up.x, up.y, dmg, {big: true, crit: dmg >= 21});
+            pushDmg(up.x, up.y, Math.round(dmg * 0.6), {big: true, crit: Math.round(dmg*0.6) >= 21});
             if (target.hp <= 0){
               const fl = getCastleFloors(player)[target.floorIdx];
               tombs.push({ floorIdx: target.floorIdx, x: fl.x, y: fl.y, life: 6 });
