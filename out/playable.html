@@ -126,6 +126,7 @@ const GROUND_Y = 975;        // aligns castle base with bg terrain line (~76% of
 const CASTLE_W = 380, CASTLE_H = 580; // castle fills ~70% of screen width when zoomed in
 let player, enemy;
 let units = []; // deployed player units
+let tombs = []; // {floorIdx, x, y, life}
 let projectiles = [];
 let particles = [];
 let rings = [];      // shockwave rings
@@ -134,9 +135,9 @@ let damageNumbers = [];
 
 // Unit types
 const UNIT_TYPES = {
-  red_alien:   { asset: "red_cyclops_unit", damage: 18, projType: "rocket", fireMode: "single" },
-  skeleton:    { asset: "skeleton_unit", damage: 8,  projType: "rocket", fireMode: "spread" },
-  goblin:      { asset: "green_goblin_unit", damage: 3,  projType: "bullet", fireMode: "stream" }
+  red_alien:   { asset: "red_cyclops_unit",   damage: 22, projType: "figure8",  fireMode: "figure8" },
+  skeleton:    { asset: "skeleton_unit",       damage: 8,  projType: "rocket",   fireMode: "spread" },
+  goblin:      { asset: "green_goblin_unit",   damage: 3,  projType: "bullet",   fireMode: "stream" },
 };
 
 const CARD_ORDER = ["red_alien","skeleton","goblin"];
@@ -147,12 +148,12 @@ function resetGame(){
   player = { x: 280, y: GROUND_Y - 20, hp: 100, maxHp: 100, vx: 0, side:"left" };
   enemy =  { x: 1280, y: GROUND_Y + 90, hp: 100*CONFIG.enemy.hpScaling, maxHp: 100*CONFIG.enemy.hpScaling, vx: 0, side:"right", fireTimer: 1500 };
   units = [];
+  tombs = [];
   projectiles = [];
   particles = [];
   rings = [];
   flash = null;
   damageNumbers = [];
-  // Spawn all 3 characters from the start
   spawnUnit("red_alien");
   spawnUnit("skeleton");
   spawnUnit("goblin");
@@ -295,10 +296,21 @@ function fireUnit(u, dx, dy, len){
     }
     playSound("rocket_fire");
   } else if (t.fireMode === "stream"){
-    // start a stream burst on this unit
     u.streamUntil = performance.now() + 1500;
     u.streamVx = vx; u.streamVy = vy;
     u.streamLastFire = 0;
+  } else if (t.fireMode === "figure8"){
+    const dist = Math.hypot(enemy.x - up.x, enemy.y - 200 - up.y);
+    const ndx = (enemy.x - up.x) / dist, ndy = (enemy.y - 200 - up.y) / dist;
+    projectiles.push({
+      kind:"figure8", fromPlayer:true, damage:t.damage, life:1, trail:[],
+      x:up.x, y:up.y, ox:up.x, oy:up.y,
+      tx:enemy.x, ty:enemy.y - 200,
+      dx:ndx, dy:ndy,
+      t:0, duration:2.2,
+      vx:0, vy:0,
+    });
+    playSound("rocket_fire");
   }
   // recoil
   u.offsetX = -8;
@@ -375,13 +387,26 @@ function simulateGameTick(dt){
   // Update projectiles
   for (let i=projectiles.length-1; i>=0; i--){
     const p = projectiles[i];
+    if (p.kind === "figure8"){
+      // Parametric figure-8 (Lissajous 1:2) along the travel path
+      p.t += dt;
+      const prog = Math.min(p.t / p.duration, 1);
+      const θ = prog * Math.PI * 2;
+      const env = Math.sin(Math.PI * prog);
+      const uOff = 80 * Math.cos(θ) * env;
+      const vOff = 200 * Math.sin(2 * θ) * env;
+      p.x = p.ox + (p.tx - p.ox) * prog + p.dx * uOff - p.dy * vOff;
+      p.y = p.oy + (p.ty - p.oy) * prog + p.dy * uOff + p.dx * vOff;
+      p.life = prog < 1 ? 1 : 0;
+    } else {
+      p.x += p.vx*dt;
+      p.y += p.vy*dt;
+      p.vy += 400*dt;
+      p.life -= dt;
+    }
     p.trail.push({x:p.x, y:p.y, life:1});
-    if (p.trail.length > 12) p.trail.shift();
-    for (const tr of p.trail) tr.life -= dt*2;
-    p.x += p.vx*dt;
-    p.y += p.vy*dt;
-    p.vy += 400*dt;
-    p.life -= dt;
+    if (p.trail.length > (p.kind === "figure8" ? 40 : 12)) p.trail.shift();
+    for (const tr of p.trail) tr.life -= dt * (p.kind === "figure8" ? 0.8 : 2);
 
     // collision
     if (p.fromPlayer){
@@ -418,15 +443,9 @@ function simulateGameTick(dt){
             camera.impactHoldY = player.y - CASTLE_H * 0.5;
             camera.impactHoldUntil = performance.now() + 650;
             if (u.hp <= 0){
-              const deadFloor = u.floorIdx, deadType = u.type;
+              const fl = getCastleFloors(player)[u.floorIdx];
+              tombs.push({ floorIdx: u.floorIdx, x: fl.x, y: fl.y, life: 6 });
               units.splice(j, 1);
-              setTimeout(() => {
-                if (state === "play" || state === "hint"){
-                  const fl = getCastleFloors(player);
-                  units.push({ type:deadType, floorIdx:deadFloor, floorY:fl[deadFloor].y,
-                    offsetX:0, offsetY:0, firing:false, hp:30, maxHp:30, level:1, cooldownUntil: performance.now()+1500 });
-                }
-              }, 1500);
             }
             projectiles.splice(i,1);
             hitUnit = true;
@@ -455,6 +474,12 @@ function simulateGameTick(dt){
       if (p.y > GROUND_Y) explode(p.x, GROUND_Y, "#aa8855", false, false);
       projectiles.splice(i,1);
     }
+  }
+
+  // tombs decay
+  for (let i=tombs.length-1;i>=0;i--){
+    tombs[i].life -= dt;
+    if (tombs[i].life <= 0) tombs.splice(i,1);
   }
 
   // particles
@@ -863,11 +888,25 @@ function drawUnit(u){
     ctx.fillStyle = "#fff"; ctx.font = "bold 10px sans-serif"; ctx.textAlign="center";
     ctx.fillText(u.type.slice(0,3).toUpperCase(), 0, -55);
   }
-  // Per-unit cooldown overlay
+  // HP bar (shown when damaged)
+  if (u.hp < u.maxHp){
+    const barW = 44, barH = 6, bx = -22, by = -68;
+    ctx.fillStyle = "#300"; ctx.fillRect(bx, by, barW, barH);
+    const hf = u.hp / u.maxHp;
+    ctx.fillStyle = hf > 0.5 ? "#4cff4c" : hf > 0.25 ? "#ffcc00" : "#ff3333";
+    ctx.fillRect(bx, by, barW * hf, barH);
+    ctx.strokeStyle="#000"; ctx.lineWidth=1; ctx.strokeRect(bx, by, barW, barH);
+  }
+  // Level badge
+  ctx.font = "bold 10px sans-serif"; ctx.textAlign = "center";
+  ctx.strokeStyle = "#000"; ctx.lineWidth = 2; ctx.fillStyle = "#fff";
+  ctx.strokeText("Lv." + (u.level||1), -28, -58);
+  ctx.fillText("Lv." + (u.level||1), -28, -58);
+  // Cooldown arc
   const now = performance.now();
   if (u.cooldownUntil > now){
-    const cdFrac = Math.max(0, (u.cooldownUntil - now) / 2000);
-    ctx.fillStyle = "rgba(0,0,0,0.55)";
+    const cdFrac = (u.cooldownUntil - now) / 2000;
+    ctx.fillStyle = "rgba(0,0,0,0.5)";
     ctx.beginPath(); ctx.arc(0, -25, 30, 0, Math.PI*2); ctx.fill();
     ctx.strokeStyle = "#fff"; ctx.lineWidth = 3;
     ctx.beginPath();
@@ -876,8 +915,25 @@ function drawUnit(u){
   }
   ctx.restore();
 }
+}
 
 function drawProjectile(p){
+  if (p.kind === "figure8"){
+    for (let i=0;i<p.trail.length;i++){
+      const tr = p.trail[i]; const a = Math.max(0,tr.life);
+      const frac = i / Math.max(1, p.trail.length-1);
+      ctx.fillStyle = `rgba(255,${Math.round(140+frac*80)},0,${a*0.8})`;
+      ctx.beginPath(); ctx.arc(tr.x, tr.y, 3+frac*5, 0, Math.PI*2); ctx.fill();
+    }
+    // bird head
+    ctx.save(); ctx.translate(p.x, p.y);
+    ctx.fillStyle = "#ffdd00";
+    ctx.beginPath(); ctx.arc(0,0,10,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle = "#ff6600";
+    ctx.beginPath(); ctx.moveTo(-14,-6); ctx.lineTo(0,0); ctx.lineTo(-14,6); ctx.closePath(); ctx.fill();
+    ctx.restore();
+    return;
+  }
   // trail
   for (let i=0;i<p.trail.length;i++){
     const tr = p.trail[i];
@@ -1054,6 +1110,14 @@ function drawWorld(){
   drawCastle(player, true);
   drawCastle(enemy, false);
   for (const u of units) drawUnit(u);
+  // tombstones
+  for (const tb of tombs){
+    const a = Math.min(1, tb.life);
+    ctx.save(); ctx.globalAlpha = a;
+    ctx.fillStyle = "#888"; ctx.font = "bold 28px sans-serif"; ctx.textAlign = "center";
+    ctx.fillText("✝", tb.x, tb.y - 8);
+    ctx.restore();
+  }
   for (const p of projectiles) drawProjectile(p);
   // shockwave rings (drawn in world space)
   for (const r of rings){
